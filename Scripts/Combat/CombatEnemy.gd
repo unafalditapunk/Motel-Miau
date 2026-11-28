@@ -9,7 +9,8 @@ extends Node2D
 ## animation hooks when attacks resolve.
 ##
 ## Art convention (same layout as player characters):
-##   <root>/rotations/<dir>.png                    — idle, 4 dirs
+##   <root>/animations/Idle/<dir>/frame_*.png      — idle loop (preferred)
+##   <root>/rotations/<dir>.png                    — idle fallback, 4 dirs
 ##   <root>/animations/Walking/<dir>/frame_*.png   — walk cycle
 ##   <root>/animations/Attacking/<dir>/frame_*.png — attack
 ##   <root>/animations/Attacked/<dir>/frame_*.png  — hit reaction
@@ -33,6 +34,14 @@ const STEP_SECONDS := 0.12
 const WALK_FPS := 16.0
 const ACTION_FPS := 12.0
 const DEATH_FPS := 10.0
+## Idle loop fps — slow bounce; the slime pack ships 8 frames.
+const IDLE_FPS := 8.0
+## Feet anchor: px BELOW the cell diamond's center (bottom vertex is
+## tile_height*0.5 = 16). Mirrors Player.FEET_ANCHOR_DROP.
+const FEET_ANCHOR_DROP := 4.0
+## Horizontal nudge (px, positive = right) on top of the auto-measured
+## foot-center correction. Mirrors Player.FEET_ANCHOR_SHIFT_X.
+const FEET_ANCHOR_SHIFT_X := 0.0
 
 ## Grid direction → art dir name, identical mapping to Player:
 ## (0,1) = screen down-left = south-west, (1,0) = down-right =
@@ -74,6 +83,10 @@ var facing := Vector2i(0, 1)
 
 var _visual: AnimatedSprite2D
 var _root := ""
+## Rotation sprites per dir name — the canonical body-size reference
+## for _update_visual_metrics/_apply_visual_offset. Authored Idle
+## clips use taller canvases; measuring them would float the sprite.
+var _rotation_textures: Dictionary = {}
 var _move_tween: Tween
 var _mode := VisualMode.IDLE
 ## Action clip queued while a path slide is still running; played by
@@ -113,11 +126,24 @@ func _resolve_root() -> String:
 
 func _build_frames() -> SpriteFrames:
 	var frames := SpriteFrames.new()
+	_rotation_textures.clear()
 	if _root.is_empty():
 		return frames
 	for direction in DIR_NAMES:
 		var dir_name: String = DIR_NAMES[direction]
+		# Animated idle wins; the static rotations/<dir>.png remains
+		# the fallback for packs that haven't authored one yet. The
+		# rotation texture is kept either way — it anchors sprite
+		# metrics even when the idle clip is taller.
 		var idle_tex := _load_texture("%s/rotations/%s.png" % [_root, dir_name])
+		if idle_tex != null:
+			_rotation_textures[dir_name] = idle_tex
+		var idle_frames := _clip_frames("%s/animations/Idle/%s" % [_root, dir_name])
+		if idle_frames.is_empty():
+			idle_frames = _mirrored_clip_frames("idle", dir_name)
+		if not idle_frames.is_empty():
+			_add_clip(frames, "idle_%s" % dir_name, idle_frames, true, IDLE_FPS)
+			continue
 		if idle_tex != null:
 			_add_clip(frames, "idle_%s" % dir_name, [idle_tex], true, 1.0)
 	for prefix in ACTION_FOLDERS:
@@ -188,6 +214,8 @@ func _mirrored_clip_frames(prefix: String, dir_name: String) -> Array:
 		return []
 	var folder := ""
 	match prefix:
+		"idle":
+			folder = "Idle"
 		"walk":
 			folder = "Walking"
 		"attack":
@@ -338,6 +366,11 @@ func _tween_running() -> bool:
 	return _move_tween != null and _move_tween.is_valid() \
 		and _move_tween.is_running()
 
+## True while a path slide tween is running — used by the manager's
+## wander driver to avoid stacking hops, and readable by tests.
+func is_moving() -> bool:
+	return _tween_running()
+
 # ------------------------------------------------------------------
 # Movement presentation
 # ------------------------------------------------------------------
@@ -357,8 +390,9 @@ func place_at_world(new_cell: Vector2i, new_elevation: float) -> void:
 ## endpoints, CombatGrid.get_path convention). Each step sets facing
 ## and the matching walk clip before the slide; logical world_cell
 ## and elevation commit to the destination immediately — the tween is
-## presentation-only, so turn logic never waits on it.
-func animate_to_path(cells: Array) -> void:
+## presentation-only, so turn logic never waits on it. step_seconds
+## defaults to the combat pace; ambient wander passes a slower value.
+func animate_to_path(cells: Array, step_seconds := STEP_SECONDS) -> void:
 	_kill_tween()
 	_pending_action = &""
 	if cells.is_empty():
@@ -377,7 +411,7 @@ func animate_to_path(cells: Array) -> void:
 		var step_dir := _dominant_dir(cell - cells[i - 1])
 		_move_tween.tween_callback(_begin_step.bind(step_dir))
 		var target := grid.grid_to_screen_position(Vector2(cell), _elevation_for(cell))
-		_move_tween.tween_property(self, "position", target, STEP_SECONDS)
+		_move_tween.tween_property(self, "position", target, step_seconds)
 	_move_tween.tween_callback(_on_path_done)
 
 func _begin_step(direction: Vector2i) -> void:
@@ -483,20 +517,85 @@ func _sprite_bottom_margin(texture: Texture2D) -> float:
 				return float(height - y)
 	return 0.0
 
+## Horizontal correction so the foot line's pixel center lands on the
+## sprite's horizontal center — same lowest-opaque-row scan as
+## _sprite_bottom_margin (mirrors Player._sprite_feet_center_offset).
+func _sprite_feet_center_offset(texture: Texture2D) -> float:
+	var image := texture.get_image()
+	if image == null:
+		return 0.0
+	var height := image.get_height()
+	var width := image.get_width()
+	var foot_y := -1
+	for y in range(height - 1, -1, -1):
+		for x in range(width):
+			if image.get_pixel(x, y).a > 0.05:
+				foot_y = y
+				break
+		if foot_y >= 0:
+			break
+	if foot_y < 0:
+		return 0.0
+	# Union the lowest 4 content rows — a lone bottom row can be an
+	# asymmetric blob tip (the slime's), not the contact patch.
+	var fx0 := width
+	var fx1 := -1
+	for y in range(maxi(0, foot_y - 3), foot_y + 1):
+		for x in range(width):
+			if image.get_pixel(x, y).a > 0.05:
+				if x < fx0:
+					fx0 = x
+				if x > fx1:
+					fx1 = x
+	return width * 0.5 - (fx0 + fx1 + 1) * 0.5
+
+## X offset centering the idle art's foot line on the node, plus the
+## manual FEET_ANCHOR_SHIFT_X nudge.
+func _idle_feet_center_x() -> float:
+	var tex := _idle_reference_texture(facing)
+	var measured := _sprite_feet_center_offset(tex) if tex != null else 0.0
+	return measured + FEET_ANCHOR_SHIFT_X
+
+## Canonical idle reference texture: the rotations/<dir>.png sprite
+## when present (stable body size), else frame 0 of the idle anim.
+## Animated Idle clips use taller canvases — measuring them would
+## float the sprite off the cell, same fix as Player._base_sprite_height.
+func _idle_reference_texture(direction: Vector2i) -> Texture2D:
+	var dir_name: String = DIR_NAMES.get(direction, "south-west")
+	var tex: Texture2D = _rotation_textures.get(dir_name)
+	if tex != null:
+		return tex
+	if _visual == null or _visual.sprite_frames == null:
+		return null
+	return _visual.sprite_frames.get_frame_texture(_idle_anim_for(direction), 0)
+
+## Air under the idle sprite's feet, measured from pixels — cancelled
+## in the ground offset so feet land FEET_ANCHOR_DROP below the cell
+## diamond's center.
+func _idle_bottom_margin() -> float:
+	var tex := _idle_reference_texture(facing)
+	return _sprite_bottom_margin(tex) if tex != null else 0.0
+
 func _update_visual_metrics() -> void:
 	if _visual == null or _visual.sprite_frames == null or grid == null:
 		return
-	var idle_tex := _visual.sprite_frames.get_frame_texture(_idle_anim_for(facing), 0)
+	var idle_tex := _idle_reference_texture(facing)
 	var base_height := float(idle_tex.get_height()) if idle_tex != null else 0.0
-	_visual.position.y = -base_height * 0.5 + grid.tile_height * 0.5
+	# Feet anchor FEET_ANCHOR_DROP px below the cell diamond's center
+	# (same convention as Player): measured foot margin plus the
+	# anchor drop, foot line centered horizontally on the node.
+	_visual.position.x = _idle_feet_center_x()
+	_visual.position.y = -base_height * 0.5 + FEET_ANCHOR_DROP \
+		+ _idle_bottom_margin()
 
 func _apply_visual_offset() -> void:
 	if _visual == null or grid == null:
 		return
-	# Base line comes from the facing idle sprite; each clip adds its
-	# measured foot-line correction on top.
-	var idle_tex := _visual.sprite_frames.get_frame_texture(_idle_anim_for(facing), 0) \
-		if _visual.sprite_frames != null else null
+	# Base line comes from the facing idle reference; each clip adds
+	# its measured foot-line correction on top.
+	var idle_tex := _idle_reference_texture(facing)
 	var base_height := float(idle_tex.get_height()) if idle_tex != null else 0.0
-	_visual.position.y = -base_height * 0.5 + grid.tile_height * 0.5 \
+	_visual.position.x = _idle_feet_center_x()
+	_visual.position.y = -base_height * 0.5 + FEET_ANCHOR_DROP \
+		+ _idle_bottom_margin() \
 		+ float(_anim_y_offsets.get(_visual.animation, 0.0))

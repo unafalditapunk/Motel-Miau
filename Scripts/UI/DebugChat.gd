@@ -111,9 +111,11 @@ func _run_command(text: String) -> String:
 	var command := parts[0].to_lower()
 	match command:
 		"/help":
-			return "Commands: /setlevel <1-5>, /help"
+			return "Commands: /setlevel <1-5>, /summon slime, /help"
 		"/setlevel":
 			return _cmd_setlevel(parts)
+		"/summon":
+			return _cmd_summon(parts)
 		_:
 			return "!Unknown command: %s" % text
 
@@ -126,6 +128,15 @@ func _cmd_setlevel(parts: Array) -> String:
 	var requested := int(parts[1])
 	progression.set_level(requested)
 	return "Mutant Cursed level set to %d." % progression.level
+
+func _cmd_summon(parts: Array) -> String:
+	var what: String = parts[1].to_lower() if parts.size() > 1 else ""
+	if what != "slime":
+		return "!Usage: /summon slime"
+	var manager := get_tree().get_first_node_in_group(&"combat_managers") as CombatManager
+	if manager == null:
+		return "!No combat manager found."
+	return manager.summon_enemy_in_front()
 
 # ------------------------------------------------------------------
 # UI (code-built, matching the other panels)

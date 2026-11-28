@@ -27,6 +27,19 @@ const PATH_TILE_PATH := "res://Assets/Sprites/Combat/Tiles/preview_walkable_path
 ## Delay before the prototype enemy acts, so the player can read the
 ## turn change. Tests raise this and drive enemy_take_turn() directly.
 var enemy_turn_delay := 0.45
+## Ambient wander tuning (prototype enemy only — spawn_prototype_enemy
+## enables it; spawn_enemy_at fixtures stay deterministic). The slime
+## hops to a random standable cell a few steps away every couple of
+## seconds while no encounter is active.
+const WANDER_MIN_DELAY := 2.5
+const WANDER_MAX_DELAY := 5.0
+const WANDER_RADIUS := 6
+const WANDER_PLAYER_CLEARANCE := 2
+const WANDER_BUDGET := 6
+const WANDER_MAX_STEP := 1.0
+## Ambient hops slide slower than combat steps (0.12s/cell) so the
+## enemy reads as idling around the room instead of rushing.
+const WANDER_STEP_SECONDS := 0.22
 
 var player: Player
 var enemy: CombatEnemy
@@ -67,6 +80,12 @@ var _preview_cell := Vector2i.ZERO
 var _preview_valid := false
 var _walkable_tile: Texture2D
 var _path_tile: Texture2D
+## Ambient wander state. wander_enabled is only set by
+## spawn_prototype_enemy (the real game path) so test fixtures that
+## call spawn_enemy_at directly never move on their own.
+var wander_enabled := false
+var _wander_grid: CombatGrid
+var _wander_cooldown := 0.0
 
 func _ready() -> void:
 	add_to_group(&"combat_managers")
@@ -128,10 +147,11 @@ static func any_active(tree: SceneTree) -> bool:
 			return true
 	return false
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
 	_ensure_floor_hook()
 	_update_prompt()
 	_update_move_preview()
+	_update_wander(delta)
 	var busy := player_visual_busy()
 	if _player_anim_was_busy and not busy and ui != null \
 			and session != null and session.state == CombatSession.State.ACTIVE:
@@ -288,7 +308,17 @@ func _on_attack_resolved(actor: Combatant, target: Combatant,
 			actor.display_name, target.display_name, damage, target_hp])
 		ui.refresh()
 	# Cosmetic clips only — the session already committed the result.
-	# The enemy queues them behind any in-flight walk slide.
+	# The enemy queues them behind any in-flight walk slide; the
+	# player plays its authored action clips (avatars without them
+	# no-op inside play_*).
+	if player != null and is_instance_valid(player):
+		if actor.id == PLAYER_ID:
+			_face_player_toward_enemy()
+			player.play_attack()
+		if target.id == PLAYER_ID:
+			player.play_attacked()
+			if target_hp <= 0:
+				player.play_death()
 	if enemy != null and is_instance_valid(enemy):
 		if actor.id == ENEMY_ID:
 			enemy.face_toward_world(_player_world_cell())
@@ -297,6 +327,22 @@ func _on_attack_resolved(actor: Combatant, target: Combatant,
 			enemy.play_attacked()
 			if target_hp <= 0:
 				enemy.play_death()
+
+## Turns the player sprite toward the enemy before its attack clip
+## so the swing reads in the right direction. Cardinal dominant-axis
+## pick, same convention as CombatEnemy._dominant_dir.
+func _face_player_toward_enemy() -> void:
+	if player == null or not is_instance_valid(player) \
+			or _player_combatant == null or _enemy_combatant == null:
+		return
+	var delta := _enemy_combatant.cell - _player_combatant.cell
+	var dir := Vector2i.ZERO
+	if absi(delta.x) >= absi(delta.y):
+		dir = Vector2i(signi(delta.x), 0)
+	else:
+		dir = Vector2i(0, signi(delta.y))
+	if dir != Vector2i.ZERO:
+		player._set_facing(dir)
 
 func _on_encounter_ended(_state: int, end_reason: int, winning_team: StringName) -> void:
 	var text := "The encounter ends."
@@ -342,6 +388,74 @@ func _teardown_session() -> void:
 	enemy = null
 	if ui != null:
 		ui.target_mode = CombatUI.TargetMode.IDLE
+
+# ------------------------------------------------------------------
+# Ambient wander (prototype enemy, Normal Mode only)
+# ------------------------------------------------------------------
+
+## Drives the enemy's idle hops. Runs every frame but only acts when
+## wander_enabled (prototype spawn), no encounter is live, the enemy
+## is alive, and no slide tween is in flight — combat movement owns
+## animate_to_path while a session exists.
+func _update_wander(delta: float) -> void:
+	if not wander_enabled or session != null or enemy == null \
+			or not is_instance_valid(enemy) or enemy.death_pending:
+		return
+	if enemy.is_moving():
+		return
+	_wander_cooldown -= delta
+	if _wander_cooldown > 0.0:
+		return
+	_wander_cooldown = randf_range(WANDER_MIN_DELAY, WANDER_MAX_DELAY)
+	_wander_step()
+
+## Picks a random standable room cell a few steps away (never the
+## player's cell or adjacent to it) and slides the enemy along the
+## CombatGrid path. The player's cell is also excluded from the path
+## itself so hops route around them.
+func _wander_step() -> void:
+	var room := enemy.room
+	if room == null or room.block_layer == null or room.grid == null:
+		return
+	if _wander_grid == null:
+		_wander_grid = CombatGrid.new()
+		_wander_grid.setup(room.block_layer, room)
+	var target := _pick_wander_cell(room)
+	if target.x < 0:
+		return
+	var blocked: Array[Vector2i] = [_player_world_cell()]
+	var path := _wander_grid.get_path(enemy.world_cell,
+		_wander_grid.stand_elevation_at(enemy.world_cell), target,
+		WANDER_BUDGET, enemy.height_units, WANDER_MAX_STEP, blocked)
+	if path.size() < 2:
+		return
+	enemy.animate_to_path(path, WANDER_STEP_SECONDS)
+
+func _pick_wander_cell(room: Room) -> Vector2i:
+	var candidates: Array[Vector2i] = []
+	var player_cell := _player_world_cell()
+	var player_here := player != null and is_instance_valid(player) \
+		and player.room == room
+	for y in room.size.y:
+		for x in room.size.x:
+			var local := Vector2i(x, y)
+			if not room.has_footprint_cell(local):
+				continue
+			var world_cell := room.world_cell_coordinates(local)
+			if world_cell == enemy.world_cell:
+				continue
+			var dist := CombatGrid.get_distance(world_cell, enemy.world_cell)
+			if dist < 2 or dist > WANDER_RADIUS:
+				continue
+			if player_here and CombatGrid.get_distance(world_cell, player_cell) \
+					< WANDER_PLAYER_CLEARANCE:
+				continue
+			if not _wander_grid.can_stand(world_cell, enemy.height_units):
+				continue
+			candidates.append(world_cell)
+	if candidates.is_empty():
+		return Vector2i(-1, -1)
+	return candidates[randi() % candidates.size()]
 
 # ------------------------------------------------------------------
 # Enemy turn (deterministic prototype AI)
@@ -728,7 +842,59 @@ func spawn_prototype_enemy() -> CombatEnemy:
 	if local.x < 0:
 		push_warning("CombatManager: no standable enemy spawn cell found; prototype enemy not spawned.")
 		return null
-	return spawn_enemy_at(player.room, local)
+	var spawned := spawn_enemy_at(player.room, local)
+	if spawned != null:
+		# Only the real game spawn wanders — test fixtures calling
+		# spawn_enemy_at directly stay put for deterministic asserts.
+		wander_enabled = true
+		_wander_cooldown = randf_range(WANDER_MIN_DELAY, WANDER_MAX_DELAY)
+	return spawned
+
+## Debug/chat summon ("/summon slime"): places a prototype enemy on
+## the first standable cardinal cell starting at the player's facing
+## direction, then perpendiculars, then behind. Returns a short
+## player-facing message. Refuses during combat, in multiplayer, and
+## while a live enemy already exists — the encounter system tracks a
+## single enemy.
+func summon_enemy_in_front() -> String:
+	if session != null:
+		return "Can't summon during combat."
+	if player == null or not is_instance_valid(player) or player.room == null:
+		return "No player in the world."
+	if not _mp_allows_combat():
+		return "Summoning is single-player only."
+	if enemy != null and is_instance_valid(enemy) and not enemy.death_pending:
+		return "An enemy is already here — defeat it first."
+	var room := player.room
+	if room.block_layer == null or room.grid == null:
+		return "Room isn't ready."
+	var front := player.facing_direction
+	var probe := CombatGrid.new()
+	probe.setup(room.block_layer, room)
+	var dirs: Array[Vector2i] = [front, Vector2i(-front.y, front.x),
+		Vector2i(front.y, -front.x), -front]
+	for dir in dirs:
+		var local := room.local_cell_coordinates(_player_world_cell() + dir)
+		if local.x < 0 or local.y < 0 or local.x >= room.size.x \
+				or local.y >= room.size.y:
+			continue
+		if not room.has_footprint_cell(local):
+			continue
+		var world_cell := room.world_cell_coordinates(local)
+		if world_cell == _player_world_cell():
+			continue
+		if not probe.can_stand(world_cell, 2.0):
+			continue
+		var spawned := spawn_enemy_at(room, local)
+		if spawned == null:
+			continue
+		spawned.face_toward_world(_player_world_cell())
+		# Summoned enemies behave like the prototype spawn: they
+		# ambiently wander until fought.
+		wander_enabled = true
+		_wander_cooldown = randf_range(WANDER_MIN_DELAY, WANDER_MAX_DELAY)
+		return "Slime summoned."
+	return "No standable cell in front of you."
 
 func _find_enemy_cell(room: Room) -> Vector2i:
 	var probe := CombatGrid.new()
@@ -773,3 +939,4 @@ func _on_floor_switched(_floor_def: Floor) -> void:
 	if enemy != null and is_instance_valid(enemy):
 		enemy.queue_free()
 		enemy = null
+	_wander_grid = null

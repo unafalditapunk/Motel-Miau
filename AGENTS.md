@@ -84,6 +84,22 @@ Turn-based combat lives in `Scripts/Combat/`:
   clips are triggered by CombatManager's attack_resolved hook and
   queue behind any in-flight walk slide; death_pending defers
   teardown's queue_free until the clip finishes.
+- Ambient wander: `spawn_prototype_enemy` sets `wander_enabled`;
+  `CombatManager._update_wander` (in `_process`) then hops the enemy
+  every ~2.5–5s to a random standable room cell via `CombatGrid.
+  get_path` + `enemy.animate_to_path(path, WANDER_STEP_SECONDS)`
+  (0.22s/cell — slower than the 0.12s combat pace; animate_to_path
+  takes an optional step_seconds). Never during an active session,
+  never while a slide tween runs, never onto the player's cell or
+  adjacent to it (the player's cell is also an extra_blocked path
+  cell). `spawn_enemy_at` fixtures do NOT wander — tests stay
+  deterministic. `CombatEnemy.is_moving()` exposes the tween state.
+- `/summon slime` (DebugChat → `CombatManager.summon_enemy_in_front`):
+  spawns a prototype enemy on the first standable cardinal cell
+  starting at the player's `facing_direction` (then perpendiculars,
+  then behind), faces it at the player, enables wandering, and
+  refuses during combat, in multiplayer, or while a live enemy
+  exists (single-enemy encounter invariant).
 - Enemy turn: `enemy_take_turn()` — attack if range-1 + LOS, else
   greedy step minimizing Chebyshev distance to the player through the
   same resolver, attack again if in range, end turn. Deterministic;
@@ -134,7 +150,8 @@ Turn-based combat lives in `Scripts/Combat/`:
   Somnolencia, unavailable reasons, victory teardown — wipes
   user://smoke_combat_hotbar likewise),
   `DebugChatSmokeTest` (chat toggle, /setlevel, error paths,
-  persistence — wipes user://smoke_debug_chat likewise).
+  persistence — wipes user://smoke_debug_chat likewise),
+  `EnemyWanderSmokeTest` (wander gating, movement, combat pause).
 - DebugChat (Scripts/UI/DebugChat.gd, group `debug_chats`):
   Minecraft-style command line — Enter/Return opens a single-line
   input above the bottom-left corner, Escape or submit closes it.
@@ -331,11 +348,39 @@ bullets below.
   a race/variant is pure content, no code or catalog edits. Variant
   layout: `rotations/{north-east,north-west,south-east,south-west}.png`
   (4 idle sprites, required for the variant to be "ready") plus
-  optional `animations/Walking/<dir>/frame_*.png` walk cycles. A
-  variant missing any rotation shows in the menu disabled; races with
-  no art yet still list so upcoming content is visible. East walk
-  dirs may be omitted — `Player._walk_frames_for` mirrors the west
+  optional `animations/{Walking,Idle,Attack,Attacked,Death}/<dir>/
+  frame_*.png` clips. A variant missing any rotation shows in the
+  menu disabled; races with no art yet still list so upcoming content
+  is visible. East dirs may be omitted — Player mirrors the west
   cycle horizontally at load time (real east PNGs always win).
+  `animations/Idle/<dir>` upgrades the static rotation idles to a
+  looping `idle_*` clip (8fps) in AND out of combat;
+  NOTE: clip canvases are taller than the rotation sprites —
+  `Player._base_sprite_height` and `CombatEnemy._idle_reference_
+  texture` must keep measuring the rotations/<dir>.png sprite (all
+  clips share the same feet-from-center line, so the rotation size
+  is the stable anchor; measuring a clip frame floats the sprite);
+  feet anchor: `_visual_ground_offset` (Player) /
+  `_idle_bottom_margin` (CombatEnemy) cancel the idle art's measured
+  bottom margin so the lowest opaque pixel lands
+  `FEET_ANCHOR_DROP` px below the cell diamond's CENTER
+  (`grid_to_screen_position` is the center — no tile_height term;
+  the body extends upward from it) — without it every avatar floats
+  mid-diamond. The foot line is also centered HORIZONTALLY:
+  `_sprite_feet_center_offset` measures the lowest opaque row's
+  pixel-center vs canvas center per facing (`Player.
+  _visual_anchor_x` cached in `_feet_center_offsets`, `CombatEnemy.
+  _idle_feet_center_x`) so asymmetric art can't sit off-center.
+  `sprite_bottom_offset` remains a manual nudge on top;
+  `animations/Attack|Attacked/<dir>` register one-shot
+  `attack_<dir>`/`attacked_<dir>` clips (12fps, non-loop) and
+  `animations/Death/south-west` a single `death` clip (10fps) —
+  CombatManager's attack_resolved hook calls `player.play_attack /
+  play_attacked / play_death` (face-toward-enemy first on attack);
+  finished clips return to idle via animation_finished. Clips get
+  per-animation foot-line offsets (`_action_ground_offsets`, same
+  pixel measurement as walk). Avatars without the folders keep
+  static idles and the play_* calls no-op.
   `Player.set_character(root)` swaps the whole set at runtime: it
   reloads the four rotation textures into the `sprite_*` exports,
   rebuilds SpriteFrames, and re-measures walk ground offsets.

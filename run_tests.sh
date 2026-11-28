@@ -55,6 +55,7 @@ TESTS=(
     MutantCursedSmokeTest
     CombatHotbarSmokeTest
     DebugChatSmokeTest
+    EnemyWanderSmokeTest
 )
 
 if [ -n "$FILTER" ]; then

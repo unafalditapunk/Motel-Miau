@@ -56,6 +56,14 @@ var _chain_pending := false
 ## the idle sprites — measured once at startup, see
 ## _walk_ground_offsets.
 var _walk_ground_offsets: Dictionary = {}
+## Per-clip y offsets for the authored action/idle animations
+## (attack_*, attacked_*, death), measured against the facing idle
+## like _walk_ground_offsets. Empty for packs without the folders.
+var _action_ground_offsets: Dictionary = {}
+## Per-facing x offset centering the sprite's foot line on the node —
+## measured from the idle art's lowest opaque row (direction → px,
+## positive = art sits right of canvas center so sprite shifts left).
+var _feet_center_offsets: Dictionary = {}
 var _visual_base_y := 0.0
 var _move_from := Vector2.ZERO
 var _move_to := Vector2.ZERO
@@ -119,6 +127,8 @@ func _ready() -> void:
 		add_to_group(&"net_avatar")
 	_ensure_sprite_frames()
 	_configure_collision()
+	if visual != null:
+		visual.animation_finished.connect(_on_animation_finished)
 	_update_visual_metrics()
 	_update_visual_position()
 	snap_to_surface()
@@ -765,6 +775,7 @@ func _ensure_sprite_frames() -> void:
 	if _has_directional_textures():
 		_ensure_directional_animations(visual.sprite_frames)
 		_ensure_walk_animations(visual.sprite_frames)
+		_ensure_action_animations(visual.sprite_frames)
 	elif visual.sprite_frames.get_frame_count(&"idle") == 0 and sprite_texture != null:
 		if not visual.sprite_frames.has_animation(&"idle"):
 			visual.sprite_frames.add_animation(&"idle")
@@ -841,6 +852,7 @@ func _flip_texture_horizontal(texture: Texture2D) -> Texture2D:
 
 func _ensure_walk_animations(frames: SpriteFrames) -> void:
 	_walk_ground_offsets.clear()
+	_feet_center_offsets.clear()
 	for direction in WALK_ANIMATION_DIRS:
 		var textures := _walk_frames_for(direction)
 		if textures.is_empty():
@@ -877,6 +889,109 @@ func _load_walk_frames(dir_path: String) -> Array[Texture2D]:
 		picked.append(all[floori(float(i) * all.size() / float(walk_frame_count))])
 	return picked
 
+## Authored clip folders under <root>/animations/. The black cat
+## ships Idle/Attack/Attacked/Death; other avatars simply lack the
+## folders and keep static rotation idles with no action clips.
+const ACTION_ANIMATION_FOLDERS := {
+	"attack": "Attack",
+	"attacked": "Attacked",
+	"idle": "Idle",
+}
+const ACTION_FPS := 12.0
+const DEATH_FPS := 10.0
+## Idle loop fps — slow breathe/bounce like the enemy pack.
+const IDLE_FPS := 8.0
+## Feet anchor: px BELOW the cell diamond's center (bottom vertex is
+## tile_height*0.5 = 16). 0 = dead center; raise/lower to taste.
+const FEET_ANCHOR_DROP := 6.0
+## Horizontal nudge (px, positive = right) applied on top of the
+## auto-measured foot-center correction — same manual-tweak role as
+## FEET_ANCHOR_DROP but for the sideways axis.
+const FEET_ANCHOR_SHIFT_X := -4.0
+
+## Plain frame loader — unlike _load_walk_frames it never samples
+## down via walk_frame_count (that knob is walk-cycle-only).
+func _load_clip_frames(dir_path: String) -> Array[Texture2D]:
+	var all: Array[Texture2D] = []
+	for i in 32:
+		var path := "%s/frame_%03d.png" % [dir_path, i]
+		if not ResourceLoader.exists(path):
+			break
+		var texture := load(path) as Texture2D
+		if texture == null:
+			break
+		all.append(texture)
+	return all
+
+## Clip frames for an action prefix in a grid direction. East facings
+## fall back to horizontally mirrored west frames — same rule as the
+## walk cycles (only west dirs ship on disk).
+func _action_frames_for(prefix: String, direction: Vector2i) -> Array[Texture2D]:
+	var folder := String(ACTION_ANIMATION_FOLDERS.get(prefix, ""))
+	if folder.is_empty() or not WALK_ANIMATION_DIRS.has(direction):
+		return []
+	var dir_name: String = WALK_ANIMATION_DIRS[direction]
+	var textures := _load_clip_frames("%s/animations/%s/%s" % [character_root, folder, dir_name])
+	if not textures.is_empty():
+		return textures
+	var mirror := String(MIRRORED_WALK_DIRS.get(dir_name, ""))
+	if mirror.is_empty():
+		return []
+	var source := _load_clip_frames("%s/animations/%s/%s" % [character_root, folder, mirror])
+	var flipped: Array[Texture2D] = []
+	for texture in source:
+		flipped.append(_flip_texture_horizontal(texture))
+	return flipped
+
+## Upgrades the static rotation idles to the authored Idle loops and
+## registers one-shot attack/attacked clips per facing plus a single
+## death clip. Runs after _ensure_directional/_walk_animations so the
+## idle_* names it rewrites already exist.
+func _ensure_action_animations(frames: SpriteFrames) -> void:
+	_action_ground_offsets.clear()
+	_feet_center_offsets.clear()
+	for direction in WALK_ANIMATION_DIRS:
+		var idle_frames := _action_frames_for("idle", direction)
+		if idle_frames.is_empty():
+			continue
+		var animation := _animation_for_direction(direction)
+		if frames.has_animation(animation):
+			frames.remove_animation(animation)
+		frames.add_animation(animation)
+		for texture in idle_frames:
+			frames.add_frame(animation, texture)
+		frames.set_animation_loop(animation, true)
+		frames.set_animation_speed(animation, IDLE_FPS)
+	for prefix in [&"attack", &"attacked"]:
+		for direction in WALK_ANIMATION_DIRS:
+			var textures := _action_frames_for(String(prefix), direction)
+			if textures.is_empty():
+				continue
+			var animation := StringName("%s_%s" % [prefix, WALK_ANIMATION_DIRS[direction]])
+			if frames.has_animation(animation):
+				frames.remove_animation(animation)
+			frames.add_animation(animation)
+			for texture in textures:
+				frames.add_frame(animation, texture)
+			frames.set_animation_loop(animation, false)
+			frames.set_animation_speed(animation, ACTION_FPS)
+			var offset := _clip_ground_offset(_idle_texture_for(direction), textures)
+			if offset != 0.0:
+				_action_ground_offsets[animation] = offset
+	# Death ships a single facing; every direction reuses it.
+	var death := _load_clip_frames("%s/animations/Death/south-west" % character_root)
+	if not death.is_empty():
+		if frames.has_animation(&"death"):
+			frames.remove_animation(&"death")
+		frames.add_animation(&"death")
+		for texture in death:
+			frames.add_frame(&"death", texture)
+		frames.set_animation_loop(&"death", false)
+		frames.set_animation_speed(&"death", DEATH_FPS)
+		var offset := _clip_ground_offset(_idle_texture_for(Vector2i(0, 1)), death)
+		if offset != 0.0:
+			_action_ground_offsets[&"death"] = offset
+
 func _walk_animation_name(direction: Vector2i) -> StringName:
 	return StringName("walk_%s" % WALK_ANIMATION_DIRS[direction].get_file())
 
@@ -892,18 +1007,23 @@ func _walk_animation_for(direction: Vector2i) -> StringName:
 ## Measured from pixels: align the lowest foot of the contact frames
 ## with the idle sprite's foot line.
 func _walk_ground_offset(direction: Vector2i, textures: Array[Texture2D]) -> float:
-	var idle := _idle_texture_for(direction)
+	return _clip_ground_offset(_idle_texture_for(direction), textures)
+
+## Vertical offset aligning a clip's feet to the idle sprite's foot
+## line: the idle frame height centers the sprite, then the lowest
+## opaque pixel of each clip is matched against the idle's.
+func _clip_ground_offset(idle: Texture2D, textures: Array) -> float:
 	if idle == null or textures.is_empty():
 		return 0.0
 	var idle_margin := _sprite_bottom_margin(idle)
-	var walk_margin := INF
-	var walk_height := 0.0
+	var clip_margin := INF
+	var clip_height := 0.0
 	for texture in textures:
-		walk_margin = minf(walk_margin, _sprite_bottom_margin(texture))
-		walk_height = maxf(walk_height, float(texture.get_height()))
-	if walk_margin == INF or idle_margin == 0.0:
+		clip_margin = minf(clip_margin, _sprite_bottom_margin(texture))
+		clip_height = maxf(clip_height, float(texture.get_height()))
+	if clip_margin == INF or idle_margin == 0.0:
 		return 0.0
-	return (idle.get_height() - walk_height) * 0.5 + (walk_margin - idle_margin)
+	return (idle.get_height() - clip_height) * 0.5 + (clip_margin - idle_margin)
 
 ## Pixels between the sprite's bottom edge and its lowest opaque
 ## pixel — the "air" under the feet.
@@ -918,6 +1038,48 @@ func _sprite_bottom_margin(texture: Texture2D) -> float:
 			if image.get_pixel(x, y).a > 0.05:
 				return float(height - y)
 	return 0.0
+
+## Horizontal correction so the foot line's pixel center lands on the
+## sprite's horizontal center: scans the same lowest opaque row as
+## _sprite_bottom_margin and returns canvas_center - foot_center
+## (negative when the art's feet sit right of center → shift left).
+func _sprite_feet_center_offset(texture: Texture2D) -> float:
+	var image := texture.get_image()
+	if image == null:
+		return 0.0
+	var height := image.get_height()
+	var width := image.get_width()
+	var foot_y := -1
+	for y in range(height - 1, -1, -1):
+		for x in range(width):
+			if image.get_pixel(x, y).a > 0.05:
+				foot_y = y
+				break
+		if foot_y >= 0:
+			break
+	if foot_y < 0:
+		return 0.0
+	# Union the lowest 4 content rows — a lone bottom row can be an
+	# asymmetric blob tip (the slime's), not the contact patch.
+	var fx0 := width
+	var fx1 := -1
+	for y in range(maxi(0, foot_y - 3), foot_y + 1):
+		for x in range(width):
+			if image.get_pixel(x, y).a > 0.05:
+				if x < fx0:
+					fx0 = x
+				if x > fx1:
+					fx1 = x
+	return width * 0.5 - (fx0 + fx1 + 1) * 0.5
+
+## X position for the visual child: per-facing foot-center correction
+## measured lazily from the canonical idle texture and cached.
+func _visual_anchor_x() -> float:
+	if not _feet_center_offsets.has(facing_direction):
+		var idle := _idle_texture_for(facing_direction)
+		_feet_center_offsets[facing_direction] = \
+			_sprite_feet_center_offset(idle) if idle != null else 0.0
+	return float(_feet_center_offsets[facing_direction]) + FEET_ANCHOR_SHIFT_X
 
 func _idle_texture_for(direction: Vector2i) -> Texture2D:
 	match direction:
@@ -952,6 +1114,51 @@ func _animation_for_direction(direction: Vector2i) -> StringName:
 			return &"idle_up_right"
 	return &"idle_down_right"
 
+# ------------------------------------------------------------------
+# Combat action clips (cosmetic — CombatManager drives the calls)
+# ------------------------------------------------------------------
+
+## One-shot clips for combat feedback. Missing clips (avatars without
+## the animation folders) no-op so older characters are unaffected.
+func play_attack() -> void:
+	_play_action(&"attack")
+
+func play_attacked() -> void:
+	_play_action(&"attacked")
+
+## Death clip: plays once, then _on_animation_finished returns the
+## sprite to idle — prototype mercy, there is no respawn yet.
+func play_death() -> void:
+	_play_action(&"death")
+
+func _action_anim_for(prefix: StringName) -> StringName:
+	if prefix == &"death":
+		return &"death"
+	var dir_name := String(WALK_ANIMATION_DIRS.get(facing_direction, ""))
+	if dir_name.is_empty():
+		return &""
+	return StringName("%s_%s" % [prefix, dir_name])
+
+func _play_action(prefix: StringName) -> void:
+	var anim := _action_anim_for(prefix)
+	if anim == &"" or visual == null or visual.sprite_frames == null:
+		return
+	if not visual.sprite_frames.has_animation(anim):
+		return
+	visual.animation = anim
+	visual.play(anim)
+	visual.position.x = _visual_anchor_x()
+	visual.position.y = _visual_base_y + _animation_y_offset(anim)
+
+## One-shot action clips are non-looping; when one finishes, hand the
+## sprite back to the regular idle/walk selection.
+func _on_animation_finished() -> void:
+	var anim := visual.animation
+	var clip := String(anim)
+	if clip.begins_with("attack_") or clip.begins_with("attacked_") \
+			or anim == &"death":
+		_update_facing_animation()
+
 func _update_facing_animation() -> void:
 	if visual == null or visual.sprite_frames == null:
 		return
@@ -969,6 +1176,7 @@ func _update_facing_animation() -> void:
 	if visual.animation != animation or not visual.is_playing():
 		visual.animation = animation
 		visual.play(animation)
+	visual.position.x = _visual_anchor_x()
 	visual.position.y = _visual_base_y + _animation_y_offset(animation)
 
 func _configure_collision() -> void:
@@ -992,20 +1200,30 @@ func _update_visual_metrics() -> void:
 	var base_height := _base_sprite_height()
 	visual.scale = Vector2.ONE
 	_visual_base_y = -base_height * 0.5 + _visual_ground_offset()
-	visual.position = Vector2(0.0, _visual_base_y + _animation_y_offset(visual.animation))
+	visual.position = Vector2(_visual_anchor_x(), _visual_base_y + _animation_y_offset(visual.animation))
 
 func _animation_y_offset(animation: StringName) -> float:
-	return float(_walk_ground_offsets.get(animation, 0.0))
+	var offset := float(_walk_ground_offsets.get(animation, 0.0))
+	if offset == 0.0:
+		offset = float(_action_ground_offsets.get(animation, 0.0))
+	return offset
 
 func _base_sprite_height() -> float:
 	if visual == null or visual.sprite_frames == null:
 		return 0.0
-	var animation := _animation_for_direction(facing_direction)
-	if not visual.sprite_frames.has_animation(animation):
-		animation = &"idle"
-	if not visual.sprite_frames.has_animation(animation):
-		return 0.0
-	var texture := visual.sprite_frames.get_frame_texture(animation, 0)
+	# Measure the canonical rotation sprite, NOT the idle animation's
+	# frame 0: authored Idle clips use taller canvases (headroom for
+	# squash/bounce) which would inflate base_height and float the
+	# whole sprite off the cell. All clips share the same
+	# feet-from-center line, so the rotation size stays the stable
+	# reference for _visual_base_y.
+	var texture := _idle_texture_for(facing_direction)
+	if texture == null:
+		var animation := _animation_for_direction(facing_direction)
+		if not visual.sprite_frames.has_animation(animation):
+			animation = &"idle"
+		if visual.sprite_frames.has_animation(animation):
+			texture = visual.sprite_frames.get_frame_texture(animation, 0)
 	if texture == null:
 		return 0.0
 	return texture.get_height()
@@ -1017,7 +1235,16 @@ func _screen_position_for_cell(cell: Vector2i, cell_elevation: float) -> Vector2
 	return grid.grid_to_screen_position(Vector2(world_cell.x, world_cell.y), cell_elevation)
 
 func _visual_ground_offset() -> float:
-	return _tile_size().y * 0.5 + sprite_bottom_offset
+	# Feet anchor: the sprite's lowest opaque pixel lands FEET_ANCHOR_
+	# DROP px below the cell diamond's center (grid_to_screen_position
+	# is the center). The idle art's bottom margin is the air under
+	# the feet — measured and cancelled here; the body extends
+	# upward as usual. sprite_bottom_offset remains a manual nudge.
+	var margin := 0.0
+	var idle := _idle_texture_for(facing_direction)
+	if idle != null:
+		margin = _sprite_bottom_margin(idle)
+	return FEET_ANCHOR_DROP + margin + sprite_bottom_offset
 
 func _update_visual_position() -> void:
 	if grid == null:
