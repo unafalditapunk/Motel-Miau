@@ -95,6 +95,10 @@ var _pending_action := &""
 ## Per-animation y offsets aligning each clip's feet to the idle
 ## ground line (walk frames reserve canvas space differently).
 var _anim_y_offsets: Dictionary = {}
+## The room deemphasis ShaderMaterial currently applied to the
+## visual (null = none). Mirrors room.deemphasis_material so the
+## enemy dims with its room like room contents do.
+var room_deemphasis_material: Material = null
 
 func _ready() -> void:
 	_root = _resolve_root()
@@ -454,6 +458,14 @@ func _exit_tree() -> void:
 func _process(_delta: float) -> void:
 	if _tween_running():
 		_update_depth()
+
+## Applies (or clears) the owning room's neighbor-deemphasis material.
+## CombatManager passes the SAME ShaderMaterial instance the room
+## uses, so emphasis tweens animate the enemy in lockstep for free.
+func set_room_deemphasis(mat: Material) -> void:
+	room_deemphasis_material = mat
+	if _visual != null:
+		_visual.material = mat
 
 func _update_visual() -> void:
 	if grid == null or not is_inside_tree():

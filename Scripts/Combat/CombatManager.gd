@@ -152,6 +152,7 @@ func _process(delta: float) -> void:
 	_update_prompt()
 	_update_move_preview()
 	_update_wander(delta)
+	_update_enemy_room_visuals()
 	var busy := player_visual_busy()
 	if _player_anim_was_busy and not busy and ui != null \
 			and session != null and session.state == CombatSession.State.ACTIVE:
@@ -392,6 +393,25 @@ func _teardown_session() -> void:
 # ------------------------------------------------------------------
 # Ambient wander (prototype enemy, Normal Mode only)
 # ------------------------------------------------------------------
+
+## Mirrors the remote-avatar concealment rule: the enemy is only
+## visible while its room is revealed to the local player (neighborhood
+## visibility, slide-outs, floor transitions). Same source of truth as
+## MultiplayerManager._update_avatar_visibility. Also applies the
+## room's deemphasis ShaderMaterial so the enemy dims with its room —
+## the shared material instance means emphasis tweens track it.
+func _update_enemy_room_visuals() -> void:
+	if enemy == null or not is_instance_valid(enemy):
+		return
+	var world := get_tree().get_first_node_in_group(&"room_worlds") as RoomWorld
+	if world == null:
+		return  # no world context (bare test fixtures) — keep visible
+	var visuals := world.visuals
+	var room := enemy.room
+	enemy.visible = visuals != null \
+		and visuals.is_room_revealed(room)
+	enemy.set_room_deemphasis(
+		room.deemphasis_material if room != null else null)
 
 ## Drives the enemy's idle hops. Runs every frame but only acts when
 ## wander_enabled (prototype spawn), no encounter is live, the enemy

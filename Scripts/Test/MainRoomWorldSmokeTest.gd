@@ -46,10 +46,30 @@ func _process(_delta: float) -> bool:
 		return false
 	if _frames < 4:
 		return false
+	_test_enemy_room_visuals()
 	_test_camera_settled()
 	_report()
 	quit()
 	return true
+
+## The prototype enemy spawns in the center room; after the transition
+## that room stays revealed but deemphasized, so the enemy must be
+## visible AND carry the room's shader material.
+func _test_enemy_room_visuals() -> void:
+	var manager := get_first_node_in_group(&"combat_managers") as CombatManager
+	if manager == null or manager.enemy == null:
+		return
+	var enemy := manager.enemy
+	var visuals := _room_world.visuals
+	var revealed := visuals.is_room_revealed(enemy.room)
+	_expect(enemy.visible == revealed,
+		"enemy visible=%s but its room revealed=%s" % [enemy.visible, revealed])
+	var room := enemy.room
+	var expected: Material = room.deemphasis_material if room != null else null
+	_expect(enemy.room_deemphasis_material == expected,
+		"enemy deemphasis material doesn't match its room's")
+	_expect(enemy.room_deemphasis_material != null,
+		"enemy in a deemphasized room lacks the room shader")
 
 func _expect(condition: bool, message: String) -> void:
 	if not condition:

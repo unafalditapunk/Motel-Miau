@@ -34,6 +34,13 @@ const SLOT_FONT_SIZE := 8
 const SLOT_ICON_SIZE := 16.0
 ## Number keys map to hotbar slots: KEY_1 -> slot 0, etc.
 const FIRST_SLOT_KEY := KEY_1
+## "E — Enfrentar" keycap prompt: animated sprite floating above the
+## enemy while in interact range (replaces the old text label).
+const KEYPAD_DIR := "res://Assets/UI/Sprites/e keycap/animations/Idle"
+const KEYPAD_FPS := 8.0
+## Gap between the keycap's bottom edge and the enemy's cell center —
+## the sprite's head sits roughly 40-50px above its origin.
+const KEYPAD_GAP := 46.0
 
 var manager: CombatManager
 var target_mode := TargetMode.IDLE
@@ -48,7 +55,7 @@ var _result: Label
 var _move_btn: Button
 var _end_btn: Button
 var _effects: Label
-var _prompt: Label
+var _prompt: AnimatedSprite2D
 var _result_left := 0.0
 ## Hotbar slots, parallel to _slot_ids. Built once per encounter in
 ## begin() — the equipped set cannot change mid-fight.
@@ -68,9 +75,13 @@ func bind(combat_manager: CombatManager) -> void:
 	manager = combat_manager
 
 func _build() -> void:
-	_prompt = Label.new()
+	_prompt = AnimatedSprite2D.new()
+	_prompt.name = "InteractPrompt"
+	_prompt.sprite_frames = _load_keypad_frames()
+	_prompt.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	_prompt.visible = false
-	PixelUi.style_label(_prompt, Color(1.0, 0.9, 0.6), 10, true)
+	if _prompt.sprite_frames != null:
+		_prompt.play(&"idle")
 	add_child(_prompt)
 
 	# ------------------------------------------------------------------
@@ -581,9 +592,38 @@ func show_result(text: String) -> void:
 
 func set_prompt(screen_pos: Vector2, shown: bool) -> void:
 	_prompt.visible = shown
-	if shown:
-		_prompt.text = "E — Enfrentar"
-		_prompt.position = screen_pos + Vector2(-34.0, -52.0)
+	if not shown or _prompt.sprite_frames == null:
+		return
+	var frame := _prompt.sprite_frames.get_frame_texture(&"idle", 0)
+	var size := frame.get_size() if frame != null else Vector2(44.0, 44.0)
+	# The UI layer ignores camera zoom — scale the keycap manually and
+	# express the lift in world px so it stays proportional to the
+	# enemy at 0.5x overview and 2x/3x zoom.
+	var cam := get_viewport().get_camera_2d()
+	var zoom := cam.zoom.x if cam != null and cam.zoom.x > 0.0 else 1.0
+	_prompt.scale = Vector2(zoom, zoom)
+	_prompt.position = screen_pos \
+		+ Vector2(0.0, -(KEYPAD_GAP + size.y * 0.5) * zoom)
+
+## Loads the animated E-keycap prompt frames (Assets/UI/Sprites/
+## e keycap/animations/Idle/frame_*.png) as a looping idle clip.
+## Returns null when the art folder is absent — the prompt just
+## stays hidden.
+func _load_keypad_frames() -> SpriteFrames:
+	if not DirAccess.dir_exists_absolute(KEYPAD_DIR):
+		push_warning("CombatUI: missing keycap art at '%s'." % KEYPAD_DIR)
+		return null
+	var frames := SpriteFrames.new()
+	frames.add_animation(&"idle")
+	var count := 0
+	while ResourceLoader.exists("%s/frame_%03d.png" % [KEYPAD_DIR, count]):
+		frames.add_frame(&"idle", load("%s/frame_%03d.png" % [KEYPAD_DIR, count]))
+		count += 1
+	if count == 0:
+		return null
+	frames.set_animation_loop(&"idle", true)
+	frames.set_animation_speed(&"idle", KEYPAD_FPS)
+	return frames
 
 # ------------------------------------------------------------------
 # Input

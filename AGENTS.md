@@ -71,7 +71,10 @@ Turn-based combat lives in `Scripts/Combat/`:
   Turn, status, Somnolencia/Esperanza effects). The basic Attack
   button was removed — abilities cover it. Click-to-target via
   `handle_world_click`; a FAILED ability use keeps the slot armed
-  (only success disarms). "E — Enfrentar" prompt.
+  (only success disarms). Interact prompt: animated E-keycap sprite
+  (`Assets/UI/Sprites/e keycap/animations/Idle`, 9f loop @8fps,
+  NEAREST) floating above the enemy in screen space while in range —
+  `KEYPAD_GAP` sets the bottom-edge lift; missing art hides it.
   `CombatHighlights` (Node2D, world space,
   z_index 4096) draws reachable/target cell tints.
 - `CombatEnemy` art: `Assets/Enemies/<name>/` packs mirror the
@@ -118,6 +121,16 @@ Turn-based combat lives in `Scripts/Combat/`:
   just ends the encounter ("prototype mercy").
 - Floor switches force-end any active encounter and despawn the
   enemy; the enemy is NOT saved or respawned (per-floor boot only).
+- Enemy room-visual sync: `_update_enemy_room_visuals` in
+  CombatManager._process sets `enemy.visible` from
+  `room_world.visuals.is_room_revealed(enemy.room)` AND applies
+  `room.deemphasis_material` via `enemy.set_room_deemphasis` — the
+  same ShaderMaterial instance the room uses (shared params →
+  emphasis tweens animate the enemy in lockstep), so the slime hides
+  with its room and dims in deemphasized neighbors like room
+  contents. Same concealment rule as remote avatars
+  (MultiplayerManager._update_avatar_visibility). No room_world in
+  bare test fixtures → sync skipped, visibility untouched.
 - Disciplines (Mutant Cursed): `AbilityCatalog` (static defs +
   unlock table L1–L5), `CombatSkillset` (per-encounter runtime on
   each Combatant — equipped∩unlocked actives, passives list,
