@@ -75,12 +75,17 @@ func _run_checks() -> void:
 	_expect(by_id.has("cat/orange"), "catalog missing cat/orange")
 	_expect(by_id.has("cat/siamese"), "catalog missing cat/siamese")
 	_expect(by_id.has("zombie/basic"), "catalog missing zombie/basic placeholder")
+	_expect(by_id.has("canine/husky"), "catalog missing canine/husky")
+	var husky_entry: Dictionary = by_id.get("canine/husky", {})
+	_expect(bool(husky_entry.get("ready", false)), "canine/husky should be ready")
 	var cat_entry: Dictionary = by_id.get("cat/black", {})
 	_expect(bool(cat_entry.get("ready", false)), "cat/black should be ready")
 	_expect(cat_entry.get("preview") != null, "cat/black missing preview texture")
 	var zombie_entry: Dictionary = by_id.get("zombie/basic", {})
 	_expect(not bool(zombie_entry.get("ready", true)), "zombie/basic should not be ready (no art)")
-	_expect(String(AvatarCatalog.default_id()) == "cat/black", "default avatar should be cat/black, got '%s'" % AvatarCatalog.default_id())
+	# "Canine" sorts before "Cat" and husky is ready — it is the
+	# catalog's first-ready default.
+	_expect(String(AvatarCatalog.default_id()) == "canine/husky", "default avatar should be canine/husky, got '%s'" % AvatarCatalog.default_id())
 
 	# --- P opens/closes in Normal Mode ---
 	_expect(not _panel.is_open(), "panel should start closed")
