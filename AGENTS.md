@@ -35,7 +35,8 @@ SpawnPointSmokeTest, PortalSmokeTest, PortalTransitionSmokeTest,
 PortalLifecycleSmokeTest, TransitionOverlaySmokeTest,
 AvatarPanelSmokeTest, CombatGridSmokeTest,
 CombatSessionSmokeTest, CombatEncounterSmokeTest,
-MutantCursedSmokeTest.
+MutantCursedSmokeTest, CombatHotbarSmokeTest, DebugChatSmokeTest,
+EnemyWanderSmokeTest, TileVariantSmokeTest, AmbientLightSmokeTest.
 Each prints `<NAME>_SMOKE: OK`. Tests that touch the filesystem redirect
 `RoomSaveSystem.save_dir`/`FloorSaveSystem.save_root` to a
 `user://smoke_*` scratch dir so they never write to the real saves.
@@ -344,6 +345,17 @@ bullets below.
   assign `variant_set` on the tile def. `TileVariantSmokeTest`
   covers generation, determinism, distribution, sprite wiring, and
   fallback with a procedural 256×256 source.
+- Ambient light (`AmbientLight`, Scripts/World +
+  `Shaders/AmbientLight.gdshader`): WorldBootstrap adds an
+  `AmbientLight` CanvasLayer (layer 2 — above the root canvas where
+  all world sprites live, below every UI CanvasLayer which starts at
+  CombatUI=5). It holds a fullscreen ColorRect whose shader uses
+  `render_mode blend_mul` + SCREEN_UV to multiply the world by a
+  cool-top/warm-bottom gradient — mood grading without touching any
+  sprite material, so NeighborDeemphasis/self_modulate still work.
+  `top_color`/`bottom_color` are Color uniforms (and @exports on the
+  node) for per-floor retuning. NOTE: Godot shaders do NOT support
+  `##` doc comments — use `//`.
 - Texture filtering / 0.5× zoom shimmer (recurring bug — read before
   "fixing" zoom quality): all sprite `.import` files generate mipmaps.
   World-space sprites (tiles, carpets, markers, player, blocks,

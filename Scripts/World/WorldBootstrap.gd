@@ -81,6 +81,12 @@ func _ready() -> void:
 	floor_manager.floor_switched.connect(_on_floor_switched)
 	add_child(floor_manager)
 
+	# Ambient light grade: screen-space multiply overlay above the
+	# world canvas, below all UI layers.
+	var ambient_light := AmbientLight.new()
+	ambient_light.name = "AmbientLight"
+	add_child(ambient_light)
+
 	_configure_room_world()
 	_net_args = MultiplayerManager.parse_args(OS.get_cmdline_user_args())
 	var net_client := int(_net_args.get("mode", -1)) == MultiplayerManager.Mode.CLIENT
