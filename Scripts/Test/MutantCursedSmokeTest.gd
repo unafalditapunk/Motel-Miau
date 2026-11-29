@@ -132,6 +132,7 @@ func _duel_with(skillset: CombatSkillset) -> Array:
 
 func _run_checks() -> void:
 	_test_unlocks()
+	_test_time_costs()
 	_test_locked_abilities()
 	_test_frenzy()
 	_test_putrid_phlegm()
@@ -166,6 +167,27 @@ func _test_unlocks() -> void:
 		"levels above max must clamp")
 	_expect(AbilityCatalog.unlocked_at_level(0) == [&"frenzy"],
 		"level 0 must clamp to 1")
+
+# ------------------------------------------------------------------
+# Ability time costs (Combat Time System, phase 3)
+# ------------------------------------------------------------------
+
+func _test_time_costs() -> void:
+	var expected := {
+		&"frenzy": 2.0,
+		&"putrid_phlegm": 3.0,
+		&"drowsiness": 1.0,
+		&"hope": 0.0,
+		&"little_sacrifice": 4.0,
+	}
+	for ability_id in expected:
+		var def := AbilityCatalog.ability(ability_id)
+		_expect(def.has("time_cost"),
+			"%s def must declare time_cost" % ability_id)
+		_expect(is_equal_approx(float(def.get("time_cost", -1.0)),
+				expected[ability_id]),
+			"%s time_cost should be %ss, got %s"
+			% [ability_id, expected[ability_id], str(def.get("time_cost"))])
 
 # ------------------------------------------------------------------
 # Locked abilities
@@ -217,10 +239,11 @@ func _test_frenzy() -> void:
 	_expect(res["ok"], "frenzy should succeed: %s" % str(res))
 	_expect(res["damage"] == 2 and b.hp == 8, "frenzy must deal exactly 2")
 	_expect(a.act_used, "frenzy must consume the Act")
-	# Second action same turn rejected.
+	# Repeat abilities are allowed — the turn clock, not a flag,
+	# limits how many fit in a turn.
 	var second := r.use_ability(&"a", &"b", &"frenzy")
-	_expect(not second["ok"] and second["reason"] == &"act_used",
-		"second ability must be rejected")
+	_expect(second["ok"], "second ability should succeed: %s" % str(second))
+	_expect(b.hp == 6, "second frenzy should deal 2 more")
 	# Out of range: move b two cells away on a fresh duel.
 	var parts2 := _duel_with(CombatSkillset.debug_full())
 	var s2: CombatSession = parts2[0]

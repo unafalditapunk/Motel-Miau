@@ -154,6 +154,7 @@ func _run_checks() -> void:
 	_test_escape_cancels()
 	_test_drowsiness_key()
 	_test_bonus_damage_via_hotbar()
+	_test_ability_time_costs()
 	_test_unavailable_reason()
 	_test_victory_hides_hotbar()
 
@@ -242,9 +243,13 @@ func _test_drowsiness_key() -> void:
 	var ui := _ui()
 	var session := _manager.session
 	# KEY_3 is Somnolencia: self/no-range -> resolves immediately,
-	# ends the turn, grants the +2 bonus.
+	# ends the turn, grants the +2 bonus. Its catalog cost is 1s.
+	var t_before: float = _manager.turn_time_left
 	ui._unhandled_input(_key(KEY_3))
 	var pc := _manager.player_combatant()
+	_expect(is_equal_approx(_manager.turn_time_left, t_before - 1.0),
+		"drowsiness should consume 1s, got %.2f -> %.2f"
+		% [t_before, _manager.turn_time_left])
 	_expect(pc.skillset.drowsiness_bonus == CombatSkillset.DROWSINESS_BONUS,
 		"drowsiness should grant the bonus")
 	_expect(session.is_turn(CombatManager.ENEMY_ID),
@@ -274,23 +279,119 @@ func _test_bonus_damage_via_hotbar() -> void:
 	_pass_turn()
 
 # ------------------------------------------------------------------
+# Ability time costs (phase 3)
+# ------------------------------------------------------------------
+
+func _test_ability_time_costs() -> void:
+	var ui := _ui()
+	var session := _manager.session
+	var pc := _manager.player_combatant()
+	var ec := _manager.enemy_combatant()
+	if session == null or pc == null or ec == null:
+		_expect(false, "missing combatants for cost test")
+		return
+	# Every catalog ability prices through action_time_cost —
+	# including the passive (free) and the level-5 ultimate.
+	_expect(is_equal_approx(_manager.action_time_cost(&"ability", &"frenzy"), 2.0),
+		"frenzy should cost 2s")
+	_expect(is_equal_approx(_manager.action_time_cost(&"ability", &"putrid_phlegm"), 3.0),
+		"phlegm should cost 3s")
+	_expect(is_equal_approx(_manager.action_time_cost(&"ability", &"drowsiness"), 1.0),
+		"drowsiness should cost 1s")
+	_expect(is_equal_approx(_manager.action_time_cost(&"ability", &"little_sacrifice"), 4.0),
+		"sacrifice should cost 4s")
+	_expect(is_equal_approx(_manager.action_time_cost(&"ability", &"hope"), 0.0),
+		"passive hope should cost nothing")
+	# Slot badges show each ability's price.
+	_expect(ui._slot_costs.size() == 3, "expected 3 cost badges")
+	if ui._slot_costs.size() == 3:
+		_expect(ui._slot_costs[0].text == "2s"
+			and ui._slot_costs[1].text == "3s"
+			and ui._slot_costs[2].text == "1s",
+			"slot cost badges wrong: '%s' '%s' '%s'"
+			% [ui._slot_costs[0].text, ui._slot_costs[1].text,
+				ui._slot_costs[2].text])
+	# Deterministic adjacency for the execution checks.
+	session.move_combatant_to(pc, _w(Vector2i(4, 5)), 0)
+	session.move_combatant_to(ec, _w(Vector2i(5, 4)), 0)
+	# Successful Frenzy consumes exactly its catalog cost.
+	var t0: float = _manager.turn_time_left
+	var hp0: int = ec.hp
+	ui._unhandled_input(_key(KEY_1))
+	_manager.handle_world_click(_enemy_cell())
+	_expect(ec.hp == hp0 - 2, "frenzy should deal 2 damage")
+	_expect(is_equal_approx(_manager.turn_time_left, t0 - 2.0),
+		"frenzy should consume 2s, got %.2f -> %.2f"
+		% [t0, _manager.turn_time_left])
+	# Failed execution costs NOTHING: park the foe out of Phlegm's
+	# range 3 and click — the resolver rejects for free.
+	session.move_combatant_to(ec, _w(Vector2i(0, 0)), 0)
+	var t1: float = _manager.turn_time_left
+	var hp1: int = ec.hp
+	ui._unhandled_input(_key(KEY_2))
+	_manager.handle_world_click(_enemy_cell())
+	_expect(ec.hp == hp1, "out-of-range phlegm must not deal damage")
+	_expect(is_equal_approx(_manager.turn_time_left, t1),
+		"failed ability must not consume time")
+	_expect(ui.armed_ability == &"putrid_phlegm",
+		"failed use should keep the slot armed")
+	_expect(_manager._pending_ability_fx == &"",
+		"failed ability must not leak its VFX tint")
+	# Insufficient time refuses before the resolver: Frenzy costs 2s
+	# but only 1.5 remain — the slot can't even arm, and a direct
+	# manager call rejects with no_time, no damage, no clock change.
+	session.move_combatant_to(ec, _w(Vector2i(5, 4)), 0)
+	ui._unhandled_input(_key(KEY_ESCAPE))
+	_manager.turn_time_left = 1.5
+	ui._unhandled_input(_key(KEY_1))
+	_expect(ui._status.text == ui.format_reason(&"no_time"),
+		"unaffordable slot should show no_time, got '%s'" % ui._status.text)
+	_expect(ui.armed_ability == &"",
+		"unaffordable slot must not arm")
+	var hp2: int = ec.hp
+	var broke := _manager.player_use_ability(&"frenzy", ec.id)
+	_expect(not bool(broke.get("ok", true))
+		and broke.get("reason") == &"no_time",
+		"direct ability call should fail no_time, got %s" % str(broke))
+	_expect(ec.hp == hp2, "no_time ability must not deal damage")
+	_expect(is_equal_approx(_manager.turn_time_left, 1.5),
+		"no_time refusal must not consume time")
+	# Boundary: an action costing EXACTLY the remaining time is
+	# allowed (< not <=), drains the clock to zero, and expiry ends
+	# the turn on the next tick — enemy turns only start after.
+	_manager.turn_time_left = 2.0
+	var exact := _manager.player_use_ability(&"frenzy", ec.id)
+	_expect(bool(exact.get("ok", false)),
+		"exact-fit frenzy should land: %s" % str(exact))
+	_expect(is_equal_approx(_manager.turn_time_left, 0.0),
+		"exact-fit should drain the clock to 0")
+	_manager._tick_turn_timer(0.01)
+	_expect(session.is_turn(CombatManager.ENEMY_ID),
+		"zero clock should end the turn")
+	_manager.enemy_take_turn()
+	_expect(_manager.player_turn_active(),
+		"turn should cycle back to the player")
+	_expect(_manager.turn_time_left == CombatManager.TURN_TIME_SECONDS,
+		"next player turn should reset the clock")
+
+# ------------------------------------------------------------------
 # Unavailable states
 # ------------------------------------------------------------------
 
 func _test_unavailable_reason() -> void:
 	var ui := _ui()
-	# Use the act, then pressing any ability key must surface a reason
-	# instead of executing.
+	# Land one action, then drain the turn clock below a single
+	# action's cost — ability keys must surface a reason, not arm.
 	ui._unhandled_input(_key(KEY_1))
 	_manager.handle_world_click(_enemy_cell())
-	var status_before: String = ui._status.text
+	_manager.turn_time_left = _manager.action_time_cost(
+		&"ability", &"putrid_phlegm") - 0.5
 	ui._unhandled_input(_key(KEY_2))
-	_expect(ui._status.text != "" and ui._status.text != status_before
-		or ui._status.text == ui.format_reason(&"act_used"),
-		"unusable slot should show a reason, got '%s'" % ui._status.text)
+	_expect(ui._status.text == ui.format_reason(&"no_time"),
+		"slot without time should show no_time, got '%s'" % ui._status.text)
 	_expect(ui.armed_ability == &"",
 		"unusable slot must not arm")
-	# Fresh turn for the victory check (the Act was spent above).
+	# Fresh turn for the victory check.
 	_pass_turn()
 
 # ------------------------------------------------------------------

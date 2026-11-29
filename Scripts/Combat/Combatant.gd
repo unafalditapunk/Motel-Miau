@@ -7,8 +7,9 @@ extends RefCounted
 ## what the first combat prototype needs. Visual representation and
 ## input belong to later phases.
 ##
-## Turn state (act_used / move_used) is per-turn scratch space reset by
-## reset_turn() when the combatant's turn begins.
+## Turn state (act_used / move_used / move_cells_used) is per-turn
+## scratch space reset by reset_turn() when the combatant's turn
+## begins.
 
 var id: StringName
 var display_name := ""
@@ -22,6 +23,10 @@ var max_hp := 0
 var hp := 0
 var act_used := false
 var move_used := false
+## Movement cells spent THIS turn, cumulative across every move
+## command. move_budget is the per-turn cap; the resolver rejects
+## paths that would push move_cells_used past it.
+var move_cells_used := 0
 ## Per-encounter abilities/effects (CombatSkillset). Null for enemies
 ## and fixtures without disciplines — they keep the basic attack.
 var skillset: CombatSkillset
@@ -69,3 +74,4 @@ func heal(amount: int) -> int:
 func reset_turn() -> void:
 	act_used = false
 	move_used = false
+	move_cells_used = 0

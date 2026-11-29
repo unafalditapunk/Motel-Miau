@@ -56,8 +56,15 @@ Turn-based combat lives in `Scripts/Combat/`:
   (`room.cell_origin + local`); elevation = cell surface.
 - `Combatant`/`CombatSession`/`CombatActionResolver` (RefCounted):
   pure simulation — registration-order turns, session-level occupancy
-  separate from BlockLayer, Model A economy (one move + one Act per
-  turn), stable StringName reason codes. No nodes, no UI.
+  separate from BlockLayer, stable StringName reason codes. No nodes,
+  no UI, no real time. There is NO per-turn action-count limit: the
+  player's 15s turn clock lives in CombatManager; `act_used`/
+  `move_used` are still written on success as bookkeeping (enemy AI
+  reads `act_used` to avoid double attacks). Movement DOES have a
+  deterministic per-turn cap: `Combatant.move_cells_used` accumulates
+  path cost across every move command and `CombatActionResolver.move`
+  rejects with `&"move_allowance"` past `move_budget` (4 cells); both
+  reset in `reset_turn()` each turn.
 - `CombatManager` (Node2D, group `combat_managers`, child of
   WorldBootstrap): the only integration point. Spawns one prototype
   `CombatEnemy` in the entry room on single-player boots only
@@ -102,7 +109,21 @@ Turn-based combat lives in `Scripts/Combat/`:
   (`TURN_TIME_SECONDS`) reset on every player `turn_changed`,
   ticked in `_process` via `_tick_turn_timer`, frozen during enemy
   turns, and auto-calling `player_end_turn()` at zero (retried
-  each frame while the walk animation is busy). At encounter start,
+  each frame while the walk animation is busy). Phase 1 of the
+  Combat Time System made this clock an ACTION BUDGET, not just a
+  display: `action_time_cost(action, ability_id, cells)` prices each
+  action — non-movement actions are flat `ACTION_TIME` = 1.0s,
+  `&"move"` costs `cells * MOVE_TIME_PER_CELL` (1s/cell, phase 2),
+  and `&"ability"` reads the catalog's `time_cost` field (phase 3:
+  Frenzy 2s, Phlegm 3s, Drowsiness 1s, Hope 0s passive, Sacrifice
+  4s; passives always price 0).
+  `player_move_to` prices the move from the validated path length
+  BEFORE the resolver (`_insufficient_time` → `&"no_time"`, nothing
+  consumed) and `_consume_action_time` runs only on `ok` — failed/
+  invalid actions are always free, as are `&"move_allowance"`
+  rejections from the resolver's cumulative cell cap. Unused time
+  never carries over; `CombatUI` dims ability slots whose cost
+  exceeds the remaining clock and shows "Not enough time.". At encounter start,
   Administration-Mode battle cells relocate both combatants to random
   marked cells (`_apply_battle_start_cells`). Movement is hover-driven
   (no Move button, no MOVE target mode): `CombatManager.
@@ -111,7 +132,11 @@ Turn-based combat lives in `Scripts/Combat/`:
   reachable cells as markers during ANY moment of the fight, and on
   the player's turn hovering a reachable cell lays the path tiles
   along the route; unreachable hovers show nothing. IDLE-mode
-  `handle_world_click` walks to a clicked reachable cell. The basic
+  `handle_world_click` walks to a clicked reachable cell. WASD and
+  the arrow keys also step one cardinal cell per press/held-key
+  echo through `CombatManager._unhandled_input` -> `player_move_to`
+  (same 1s + 1-cell cost and rules as click-move; gated on player
+  turn + `player_visual_busy`, ignored off-turn). The basic
   Attack button was removed — abilities cover it. Click-to-target
   via `handle_world_click`; a FAILED ability use keeps the slot
   armed (only success disarms). Interact prompt: animated E-keycap

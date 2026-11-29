@@ -5,9 +5,14 @@ extends RefCounted
 ## for movement and the basic attack live here; Combatant stays pure
 ## state and CombatSession stays lifecycle/turn state.
 ##
-## Model A economy: one move (up to move_budget cells) and one Act per
-## turn, independent of each other. The Act is consumed only by a
-## successful attack; movement never consumes it.
+## Action economy (Combat Time System): there is NO per-turn
+## action-count limit here — the player's 15s turn clock in
+## CombatManager gates how many actions fit, and each grid cell
+## moved costs MOVE_TIME_PER_CELL seconds there. act_used/move_used
+## are still WRITTEN on success as per-turn bookkeeping (the enemy
+## AI reads act_used to avoid double attacks). move_cells_used IS
+## enforced here: it accumulates across every move command and is
+## capped by move_budget, reset by reset_turn() each turn.
 ##
 ## Action results are Dictionaries with stable StringName reason codes
 ## (no UI strings):
@@ -36,8 +41,6 @@ func move(actor_id: StringName, dest: Vector2i) -> Dictionary:
 	var gate := _turn_gate(actor, &"move")
 	if not gate.is_empty():
 		return gate
-	if actor.move_used:
-		return _fail(&"move_used", &"move", actor_id)
 	var blocked: Array[Vector2i] = []
 	for cell in _session.occupied_cells():
 		var occupant := _session.combatant_at(cell)
@@ -49,8 +52,12 @@ func move(actor_id: StringName, dest: Vector2i) -> Dictionary:
 	if not reachable.has(dest):
 		return _fail(&"unreachable", &"move", actor_id)
 	var cost: int = reachable[dest]
+	# Cumulative per-turn allowance: split moves share one budget.
+	if actor.move_cells_used + cost > actor.move_budget:
+		return _fail(&"move_allowance", &"move", actor_id)
 	_session.move_combatant_to(actor, dest, cost)
 	actor.move_used = true
+	actor.move_cells_used += cost
 	return _ok(&"move", actor_id, &"", {
 		"cell": dest, "elevation": actor.elevation, "cost": cost})
 
@@ -58,8 +65,7 @@ func move(actor_id: StringName, dest: Vector2i) -> Dictionary:
 # Basic attack
 # ------------------------------------------------------------------
 
-## Basic attack: Chebyshev range 1, requires LOS, 2 damage, consumes
-## the Act only on success.
+## Basic attack: Chebyshev range 1, requires LOS, 2 damage.
 func attack(actor_id: StringName, target_id: StringName) -> Dictionary:
 	var actor := _combatant(actor_id)
 	if actor == null:
@@ -67,8 +73,6 @@ func attack(actor_id: StringName, target_id: StringName) -> Dictionary:
 	var gate := _turn_gate(actor, &"attack")
 	if not gate.is_empty():
 		return gate
-	if actor.act_used:
-		return _fail(&"act_used", &"attack", actor_id)
 	var target := _session.get_combatant(target_id)
 	if target == null:
 		return _fail(&"unknown_target", &"attack", actor_id, target_id)
@@ -119,8 +123,6 @@ func use_ability(actor_id: StringName, target_id: StringName,
 		return _fail(&"unknown_ability", &"ability", actor_id, target_id)
 	if StringName(def.get("kind", &"")) == &"passive":
 		return _fail(&"ability_unavailable", &"ability", actor_id, target_id)
-	if actor.act_used:
-		return _fail(&"act_used", &"ability", actor_id, target_id)
 	if not skillset.is_unlimited(ability_id) \
 			and skillset.uses_remaining(ability_id) <= 0:
 		return _fail(&"no_uses", &"ability", actor_id, target_id)

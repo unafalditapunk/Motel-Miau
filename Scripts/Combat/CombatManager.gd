@@ -23,6 +23,14 @@ const MOVE_BUDGET := 4
 ## Seconds the player has per turn before the turn auto-ends.
 ## Displayed by the hourglass UI; -1 = no active countdown.
 const TURN_TIME_SECONDS := 15.0
+## Flat time cost per accepted non-movement player action (seconds).
+## Phase 1 of the Combat Time System; later phases plug per-ability
+## `time_cost` catalog values through action_time_cost() without
+## touching the gating logic.
+const ACTION_TIME := 1.0
+## Seconds per grid cell traversed by a movement action (phase 2).
+## A move's total cost is its validated path length times this.
+const MOVE_TIME_PER_CELL := 1.0
 ## Move-mode cell markers (Assets/Sprites/Combat/Tiles). Purely
 ## cosmetic — they never feed back into combat rules.
 const WALKABLE_TILE_PATH := "res://Assets/Sprites/Combat/Tiles/valid_walkable_cell_tile.png"
@@ -198,13 +206,45 @@ func _unhandled_input(event: InputEvent) -> void:
 	if not (event is InputEventKey):
 		return
 	var key_event := event as InputEventKey
-	if not key_event.pressed or key_event.echo:
+	if not key_event.pressed:
 		return
-	if key_event.physical_keycode != INTERACT_KEY \
-			and key_event.keycode != INTERACT_KEY:
+	if key_event.physical_keycode == INTERACT_KEY \
+			or key_event.keycode == INTERACT_KEY:
+		if not key_event.echo and try_interact():
+			get_viewport().set_input_as_handled()
 		return
-	if try_interact():
-		get_viewport().set_input_as_handled()
+	var keycode := key_event.physical_keycode
+	if keycode == KEY_NONE:
+		keycode = key_event.keycode
+	var direction := _combat_step_direction(keycode)
+	if direction == Vector2i.ZERO:
+		return
+	if session == null or session.state != CombatSession.State.ACTIVE:
+		return
+	get_viewport().set_input_as_handled()
+	# WASD/arrows step one cardinal cell through the normal action
+	# path — same 1s + 1-cell cost as a click-move, refused free when
+	# the clock/allowance can't cover it. Held-key echoes repeat the
+	# request; player_visual_busy gates overlap so a step only fires
+	# once the previous walk animation has drained.
+	if player_turn_active() and not player_visual_busy() \
+			and _player_combatant != null:
+		player_move_to(_player_combatant.cell + direction)
+
+## WASD/arrows -> cardinal cell step for combat movement. Mirrors
+## Player._direction_from_key (grid-space cardinals, not screen
+## directions); kept local so combat input stays self-contained.
+static func _combat_step_direction(keycode: Key) -> Vector2i:
+	match keycode:
+		KEY_W, KEY_UP:
+			return Vector2i(0, -1)
+		KEY_S, KEY_DOWN:
+			return Vector2i(0, 1)
+		KEY_D, KEY_RIGHT:
+			return Vector2i(1, 0)
+		KEY_A, KEY_LEFT:
+			return Vector2i(-1, 0)
+	return Vector2i.ZERO
 
 # ------------------------------------------------------------------
 # Interaction (E — Enfrentar)
@@ -901,21 +941,60 @@ func _path_between(combatant: Combatant, from_cell: Vector2i,
 		_blocked_for(combatant.id))
 
 ## Reachable world cells for the player's Move targeting. Empty when
-## it isn't the player's turn or movement is already spent.
+## it isn't the player's turn or the turn clock can't cover a move.
 func reachable_for_player() -> Dictionary:
 	if not player_turn_active():
 		return {}
 	return _display_reachable()
 
+## Seconds an accepted action costs the player's turn clock.
+## Interface seam: movement prices by traversed cells (each cell
+## costs MOVE_TIME_PER_CELL); abilities price by the catalog's
+## `time_cost` field (passives are free — they never reach the
+## resolver anyway); everything else is flat ACTION_TIME.
+func action_time_cost(action: StringName,
+		ability_id: StringName = &"", cells: int = 0) -> float:
+	if action == &"move":
+		return float(maxi(cells, 0)) * MOVE_TIME_PER_CELL
+	if action == &"ability":
+		var def := AbilityCatalog.ability(ability_id)
+		if StringName(def.get("kind", &"")) == &"passive":
+			return 0.0
+		if def.has("time_cost"):
+			return float(def["time_cost"])
+	return ACTION_TIME
+
+## Movement cells the player has left this turn (move_budget minus
+## cumulative move_cells_used). Zero or less means no move fits.
+func player_move_cells_remaining() -> int:
+	if _player_combatant == null:
+		return 0
+	return _player_combatant.move_budget - _player_combatant.move_cells_used
+
+## True when the player holds the turn but the clock can't cover
+## the cost. Checked BEFORE the resolver runs, so a refused action
+## consumes nothing (failed/invalid actions are always free).
+func _insufficient_time(cost: float) -> bool:
+	return player_turn_active() and turn_time_left < cost
+
+## Deducts an accepted action's cost from the turn clock. Only
+## called after the resolver reports ok — failures never reach it.
+func _consume_action_time(cost: float) -> void:
+	if player_turn_active():
+		turn_time_left = maxf(0.0, turn_time_left - cost)
+
 ## Reachable cells ignoring whose turn it is — the hover markers show
-## the move set "any moment of the fight" per design. Still gated by
-## move_used and a live combatant.
+## the move set "any moment of the fight" per design. The BFS budget
+## is the REMAINING per-turn movement allowance, so markers never
+## offer a cell the cumulative move_cells_used cap would reject.
 func _display_reachable() -> Dictionary:
-	if _player_combatant == null or _player_combatant.move_used \
-			or combat_grid == null:
+	if _player_combatant == null or combat_grid == null:
+		return {}
+	var remaining := player_move_cells_remaining()
+	if remaining <= 0:
 		return {}
 	return combat_grid.get_reachable_cells(_player_combatant.cell,
-		_player_combatant.elevation, _player_combatant.move_budget,
+		_player_combatant.elevation, remaining,
 		_player_combatant.height, _player_combatant.max_step_height,
 		_blocked_for(PLAYER_ID))
 
@@ -1015,12 +1094,21 @@ func player_move_to(world_cell: Vector2i) -> Dictionary:
 	if player_visual_busy():
 		result["reason"] = &"moving"
 	elif resolver != null:
-		# Path is computed while the combatant still sits on its origin
-		# cell; the combatant_moved signal (fired inside resolver.move)
-		# consumes it to animate the walk.
-		_pending_player_path = _path_for_dest(world_cell)
-		result = resolver.move(PLAYER_ID, world_cell)
-		_pending_player_path = []
+		# The path is computed while the combatant still sits on its
+		# origin cell; its length prices the action in seconds
+		# (MOVE_TIME_PER_CELL per traversed cell) and is reused for
+		# the walk animation via _pending_player_path (consumed by
+		# the combatant_moved signal inside resolver.move).
+		var path := _path_for_dest(world_cell)
+		var cost := action_time_cost(&"move", &"", maxi(0, path.size() - 1))
+		if _insufficient_time(cost):
+			result["reason"] = &"no_time"
+		else:
+			_pending_player_path = path
+			result = resolver.move(PLAYER_ID, world_cell)
+			_pending_player_path = []
+			if bool(result.get("ok", false)):
+				_consume_action_time(cost)
 	if ui != null:
 		if bool(result.get("ok", false)):
 			ui.set_status("")
@@ -1035,13 +1123,18 @@ func _path_for_dest(world_cell: Vector2i) -> Array[Vector2i]:
 
 func player_attack(target_id: StringName = &"") -> Dictionary:
 	var result := {"ok": false, "reason": &"not_active"}
+	var cost := action_time_cost(&"attack")
 	if player_visual_busy():
 		result["reason"] = &"moving"
+	elif _insufficient_time(cost):
+		result["reason"] = &"no_time"
 	elif resolver != null:
 		var tid := target_id
 		if tid == &"":
 			tid = _first_enemy_combatant_id()
 		result = resolver.attack(PLAYER_ID, tid)
+		if bool(result.get("ok", false)):
+			_consume_action_time(cost)
 	if ui != null:
 		if bool(result.get("ok", false)):
 			ui.set_status("")
@@ -1087,8 +1180,11 @@ func select_ability_mode(ability_id: StringName) -> void:
 func player_use_ability(ability_id: StringName,
 		target_id: StringName = &"") -> Dictionary:
 	var result := {"ok": false, "reason": &"not_active"}
+	var cost := action_time_cost(&"ability", ability_id)
 	if player_visual_busy():
 		result["reason"] = &"moving"
+	elif _insufficient_time(cost):
+		result["reason"] = &"no_time"
 	elif resolver != null:
 		var tid := target_id
 		if tid == &"":
@@ -1100,7 +1196,12 @@ func player_use_ability(ability_id: StringName,
 			_pending_ability_fx = ability_id
 		result = resolver.use_ability(PLAYER_ID, tid, ability_id)
 		if bool(result.get("ok", false)):
+			_consume_action_time(cost)
 			_play_ability_vfx(ability_id, result)
+		else:
+			# A rejected use never reaches attack_resolved — don't
+			# let its tint leak into the next attack's feedback.
+			_pending_ability_fx = &""
 		if bool(result.get("ok", false)) and bool(result.get("ends_turn", false)):
 			player_end_turn()
 	if ui != null:
@@ -1253,8 +1354,9 @@ func _update_move_hover_at(hover_cell: Vector2i) -> void:
 	var hovering_avatar := hover_cell == player_cell
 	var my_turn := player_turn_active()
 	var can_move := _player_combatant != null \
-		and not _player_combatant.move_used \
-		and not player_visual_busy()
+		and not player_visual_busy() \
+		and player_move_cells_remaining() > 0 \
+		and not _insufficient_time(MOVE_TIME_PER_CELL)
 	# Reachable cells are only needed for the avatar-hover markers or
 	# a player-turn path preview — skip the BFS otherwise.
 	var need_reach := can_move and (hovering_avatar or my_turn)

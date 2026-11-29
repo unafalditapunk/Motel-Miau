@@ -86,6 +86,7 @@ var _slot_buttons: Array[Button] = []
 var _slot_icons: Array[TextureRect] = []
 var _slot_numbers: Array[Label] = []
 var _slot_uses: Array[Label] = []
+var _slot_costs: Array[Label] = []
 ## Health orb widgets (bottom-left, standalone).
 var _orb: Control
 var _orb_tex: TextureRect
@@ -436,6 +437,7 @@ func _build_slots() -> void:
 	_slot_icons.clear()
 	_slot_numbers.clear()
 	_slot_uses.clear()
+	_slot_costs.clear()
 	if manager == null:
 		return
 	for ability_id in manager.player_ability_ids():
@@ -499,6 +501,23 @@ func _make_slot(ability_id: StringName, index: int) -> Button:
 	button.add_child(uses)
 	_slot_uses.append(uses)
 
+	# Turn-clock price, top-right corner ("2s"). Static per ability —
+	# affordability is what _refresh_slot_states dims for.
+	var cost := Label.new()
+	var seconds := manager.action_time_cost(&"ability", ability_id) \
+		if manager != null else 0.0
+	cost.text = "%ds" % int(seconds) if seconds > 0.0 else "0s"
+	PixelUi.style_label(cost, Color(0.55, 0.75, 1.0), SLOT_FONT_SIZE)
+	cost.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cost.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	cost.offset_left = -16.0
+	cost.offset_top = 1.0
+	cost.offset_right = -2.0
+	cost.offset_bottom = 10.0
+	cost.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	button.add_child(cost)
+	_slot_costs.append(cost)
+
 	button.tooltip_text = _slot_tooltip_text(ability_id)
 	var aid: StringName = ability_id
 	button.pressed.connect(func() -> void: _on_slot_pressed(aid))
@@ -534,8 +553,8 @@ func _slot_style_selected() -> StyleBoxFlat:
 
 ## Live per-frame slot state: selection highlight, uses badge, and
 ## disabled visuals. Selection survives across turns like a hotbar;
-## hard states (not your turn, mid-walk, act spent, no uses) dim.
-func _refresh_slot_states(my_turn: bool, busy: bool, pc: Combatant) -> void:
+## hard states (not your turn, mid-walk, not enough time, no uses) dim.
+func _refresh_slot_states(my_turn: bool, busy: bool, _pc: Combatant) -> void:
 	var skillset := manager.player_skillset() if manager != null else null
 	for i in _slot_ids.size():
 		var ability_id := _slot_ids[i]
@@ -544,8 +563,10 @@ func _refresh_slot_states(my_turn: bool, busy: bool, pc: Combatant) -> void:
 		var uses_left := -1
 		if skillset != null and not skillset.is_unlimited(ability_id):
 			uses_left = skillset.uses_remaining(ability_id)
-		var unusable := not my_turn or busy \
-			or (pc != null and pc.act_used) or uses_left == 0
+		var no_time := my_turn and manager != null \
+			and manager.turn_time_left \
+				< manager.action_time_cost(&"ability", ability_id)
+		var unusable := not my_turn or busy or no_time or uses_left == 0
 		button.disabled = unusable
 		# Selected state wins over the disabled dim — the highlight
 		# shows WHAT is armed even when it can't fire right now.
@@ -575,6 +596,9 @@ func _slot_tooltip_text(ability_id: StringName) -> String:
 		parts.append("Self damage: %d" % int(def["self_damage"]))
 	if bool(def.get("ends_turn", false)):
 		parts.append("Ends your turn")
+	var seconds := manager.action_time_cost(&"ability", ability_id) \
+		if manager != null else float(def.get("time_cost", 0.0))
+	parts.append("Time: %ds" % int(seconds))
 	parts.append(String(def.get("description", "")))
 	return "\n".join(parts)
 
@@ -608,6 +632,9 @@ func _slot_tooltip_node(ability_id: StringName) -> Control:
 		_add_tooltip_line(vbox, "Self damage: %d" % int(def["self_damage"]))
 	if bool(def.get("ends_turn", false)):
 		_add_tooltip_line(vbox, "Ends your turn")
+	var seconds := manager.action_time_cost(&"ability", ability_id) \
+		if manager != null else float(def.get("time_cost", 0.0))
+	_add_tooltip_line(vbox, "Time: %ds" % int(seconds))
 	var desc := String(def.get("description", ""))
 	if desc != "":
 		_add_tooltip_line(vbox, desc, PixelUi.TEXT_DIM)
@@ -634,7 +661,10 @@ func _slot_usable_now(ability_id: StringName) -> bool:
 			or current.id != CombatManager.PLAYER_ID:
 		return false
 	var pc := manager.player_combatant()
-	if pc != null and (pc.act_used or manager.player_visual_busy()):
+	if pc == null or manager.player_visual_busy():
+		return false
+	if manager.turn_time_left \
+			< manager.action_time_cost(&"ability", ability_id):
 		return false
 	var skillset := manager.player_skillset()
 	if skillset != null and not skillset.is_unlimited(ability_id) \
@@ -652,8 +682,11 @@ func _slot_unusable_reason(ability_id: StringName) -> StringName:
 	if current == null or current.id != CombatManager.PLAYER_ID:
 		return &"out_of_turn"
 	var pc := manager.player_combatant()
-	if pc != null and pc.act_used:
-		return &"act_used"
+	if pc == null:
+		return &"actor_defeated"
+	if manager.turn_time_left \
+			< manager.action_time_cost(&"ability", ability_id):
+		return &"no_time"
 	if manager.player_visual_busy():
 		return &"moving"
 	var skillset := manager.player_skillset()
@@ -711,6 +744,10 @@ func format_reason(reason: StringName) -> String:
 			return "Can't reach that cell."
 		&"move_used":
 			return "Already moved this turn."
+		&"no_time":
+			return "Not enough time."
+		&"move_allowance":
+			return "Not enough movement left."
 		&"act_used":
 			return "Already acted this turn."
 		&"out_of_range":

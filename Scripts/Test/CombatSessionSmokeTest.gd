@@ -276,18 +276,43 @@ func _test_movement() -> void:
 	_expect(a.cell == _w(Vector2i(2, 5)), "cell not updated")
 	_expect(s.combatant_at(_w(Vector2i(2, 5))) == a, "occupancy not updated")
 	_expect(s.combatant_at(_w(Vector2i(2, 4))) == null, "old cell still occupied")
-	# Second move same turn rejected.
+	# Repeat moves are allowed — the turn-time budget in
+	# CombatManager replaced the one-move-per-turn rule.
 	var again := r.move(&"a", _w(Vector2i(2, 6)))
-	_expect(not again["ok"] and again["reason"] == &"move_used",
-		"second move must be rejected: %s" % str(again))
+	_expect(again["ok"], "second move should succeed: %s" % str(again))
+	_expect(a.cell == _w(Vector2i(2, 6)), "second move should update cell")
 	# Failed move changes nothing.
 	var bad := r.move(&"a", _w(Vector2i(3, 3)))
 	_expect(not bad["ok"], "move onto chair must fail")
-	_expect(a.cell == _w(Vector2i(2, 5)), "failed move changed position")
+	_expect(a.cell == _w(Vector2i(2, 6)), "failed move changed position")
 	# Out-of-turn move is rejected.
 	var res2 := r.move(&"b", _w(Vector2i(3, 4)))
 	_expect(not res2["ok"] and res2["reason"] == &"out_of_turn",
 		"out-of-turn move must fail: %s" % str(res2))
+	# Cumulative per-turn allowance: the two moves above spent 2 of
+	# the 4-cell budget; split commands share the same counter.
+	_expect(a.move_cells_used == 2,
+		"two moves should spend 2 cells, got %d" % a.move_cells_used)
+	_expect(r.move(&"a", _w(Vector2i(2, 7)))["ok"],
+		"third move cell should fit the allowance")
+	_expect(r.move(&"a", _w(Vector2i(3, 7)))["ok"],
+		"fourth move cell should fit the allowance")
+	_expect(a.move_cells_used == 4,
+		"four moves should spend the whole budget, got %d"
+		% a.move_cells_used)
+	# A fifth cell exceeds the allowance — rejected before moving,
+	# and rejected moves spend nothing.
+	var over := r.move(&"a", _w(Vector2i(4, 7)))
+	_expect(not over["ok"] and over["reason"] == &"move_allowance",
+		"move past the allowance must fail: %s" % str(over))
+	_expect(a.cell == _w(Vector2i(3, 7)),
+		"rejected move changed position")
+	_expect(a.move_cells_used == 4, "rejected move must not spend cells")
+	# The allowance resets when the combatant's next turn begins.
+	s.end_turn()
+	s.end_turn()
+	_expect(a.move_cells_used == 0,
+		"new turn must reset move_cells_used")
 	# Cardinal-only movement: with budget 1 the diagonal cell (1,1) is
 	# two cardinal steps away -> unreachable; orthogonal cells work.
 	var s2 := CombatSession.new()
@@ -361,10 +386,11 @@ func _test_attack() -> void:
 	_expect(res["ok"], "valid attack failed: %s" % str(res))
 	_expect(res["damage"] == 2 and b.hp == 8, "damage wrong: %s" % str(res))
 	_expect(a.act_used, "act not consumed")
-	# Second attack same turn rejected.
+	# Repeat attacks are allowed — the turn clock, not a flag,
+	# limits how many fit in a turn.
 	var second := r.attack(&"a", &"b")
-	_expect(not second["ok"] and second["reason"] == &"act_used",
-		"second attack must be rejected")
+	_expect(second["ok"], "second attack should succeed: %s" % str(second))
+	_expect(b.hp == 6, "second attack should deal 2 more")
 	# Invalid attack does not consume the Act: distant pair, failed
 	# out-of-range attempt then a valid one after closing in is not
 	# possible in one turn — so use a dedicated ranged setup where the

@@ -17,6 +17,9 @@ extends RefCounted
 ##   needs_los     bool      — requires line of sight to target
 ##   self_damage   int       — damage the caster takes on use
 ##   ends_turn     bool      — the action consumes the whole turn
+##   time_cost     float     — seconds deducted from the player's
+##                 turn clock on a SUCCESSFUL use (0 = free;
+##                 passives never reach the resolver anyway)
 ##   max_uses      int       — per-encounter uses (0 = unlimited)
 ##   unlock_level  int       — Mutant Cursed level that grants it
 ##   description   String    — UI tooltip
@@ -34,6 +37,7 @@ const ABILITIES := {
 		"needs_los": true,
 		"self_damage": 0,
 		"ends_turn": false,
+		"time_cost": 2.0,
 		"max_uses": 0,
 		"unlock_level": 1,
 		"description": "Deals 2 damage to one enemy within 1 cell.",
@@ -48,6 +52,7 @@ const ABILITIES := {
 		"needs_los": true,
 		"self_damage": 0,
 		"ends_turn": false,
+		"time_cost": 3.0,
 		"max_uses": 0,
 		"unlock_level": 2,
 		"description": "Deals 1 damage to one enemy within 3 cells.",
@@ -62,6 +67,7 @@ const ABILITIES := {
 		"needs_los": false,
 		"self_damage": 0,
 		"ends_turn": true,
+		"time_cost": 1.0,
 		"max_uses": 0,
 		"unlock_level": 3,
 		"description": "Give up your turn. Your next attack deals +2 damage.",
@@ -76,6 +82,7 @@ const ABILITIES := {
 		"needs_los": false,
 		"self_damage": 0,
 		"ends_turn": false,
+		"time_cost": 0.0,
 		"max_uses": 0,
 		"unlock_level": 4,
 		"description": "After every 3 of your turns, recover 2 HP.",
@@ -90,6 +97,7 @@ const ABILITIES := {
 		"needs_los": true,
 		"self_damage": 4,
 		"ends_turn": false,
+		"time_cost": 4.0,
 		"max_uses": 1,
 		"unlock_level": 5,
 		"description": "Deal 4 damage to an enemy within 1 cell, then take 4 damage yourself.",

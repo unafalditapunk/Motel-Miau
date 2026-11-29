@@ -28,6 +28,9 @@ var _grid: IsometricGrid
 var _player: Player
 var _manager: CombatManager
 var _frames := 0
+var _phase := 0
+var _mv_step := 0
+var _wait_frames := 0
 var _failures: Array[String] = []
 
 func _initialize() -> void:
@@ -81,7 +84,18 @@ func _process(_delta: float) -> bool:
 	_frames += 1
 	if _frames < 3:
 		return false
-	_run_all()
+	if _phase == 0:
+		_phase = 1
+		_run_all()
+		return false
+	# Phase 1: movement time-cost sequence. Every ACCEPTED move starts
+	# a walk animation, so steps run one per drained-animation frame.
+	if _player.combat_move_active and _wait_frames < 600:
+		_wait_frames += 1
+		return false
+	_wait_frames = 0
+	if _run_movement_step():
+		return false
 	_report()
 	quit()
 	return true
@@ -90,6 +104,7 @@ func _run_all() -> void:
 	_test_two_enemy_encounter()
 	_test_turn_timer()
 	_test_independent_enemy_turns()
+	_test_action_time_budget()
 	_test_click_targeting()
 	_test_individual_defeat_keeps_fight()
 	_test_victory_requires_all_dead()
@@ -108,6 +123,229 @@ func _report() -> void:
 		for failure in _failures:
 			printerr("MULTI_ENEMY_COMBAT_SMOKE FAIL: " + failure)
 		print("MULTI_ENEMY_COMBAT_SMOKE: %d failure(s)" % _failures.size())
+
+# ------------------------------------------------------------------
+# Phase 1 — movement time costs (runs after _run_all, one step per
+# frame so walk animations can drain between accepted moves)
+# ------------------------------------------------------------------
+
+func _mv_setup() -> void:
+	var foe := _manager.spawn_enemy_at(_room, Vector2i(5, 5))
+	_expect(foe != null, "movement test enemy should spawn")
+	_player.place_at(Vector2i(3, 4), 0.0)
+	_expect(_manager.try_interact(), "movement encounter should start")
+	var session := _manager.session
+	var pc := _manager.player_combatant()
+	var ec := _manager.enemy_combatant()
+	if session == null or pc == null or ec == null:
+		_expect(false, "movement test missing combatants")
+		return
+	# Park on open floor: player local (1,1), foe local (7,7) — row
+	# and column paths stay clear of the chair/blocks fixtures.
+	session.move_combatant_to(pc, _w(Vector2i(1, 1)), 0)
+	session.move_combatant_to(ec, _w(Vector2i(7, 7)), 0)
+	_expect(_manager.player_turn_active(),
+		"movement test needs the player turn")
+	_expect(_manager.turn_time_left == CombatManager.TURN_TIME_SECONDS,
+		"movement turn should open with a full clock")
+	_expect(pc.move_cells_used == 0,
+		"movement allowance should start empty")
+
+## Returns true while steps remain; false when the sequence is done.
+func _run_movement_step() -> bool:
+	var session := _manager.session
+	var pc := _manager.player_combatant()
+	match _mv_step:
+		0:
+			_mv_setup()
+			_mv_step = 1
+			return true
+		1:
+			# 1-cell move costs exactly MOVE_TIME_PER_CELL seconds.
+			var t0: float = _manager.turn_time_left
+			var m1 := _manager.player_move_to(_w(Vector2i(2, 1)))
+			_expect(bool(m1.get("ok", false)),
+				"1-cell move should succeed: %s" % str(m1))
+			_expect(is_equal_approx(_manager.turn_time_left,
+					t0 - CombatManager.MOVE_TIME_PER_CELL),
+				"1-cell move should cost %.1fs, got %.2f -> %.2f"
+				% [CombatManager.MOVE_TIME_PER_CELL, t0,
+					_manager.turn_time_left])
+			_expect(pc != null and pc.move_cells_used == 1,
+				"1-cell move should spend 1 cell")
+			_mv_step = 2
+			return true
+		2:
+			# A second command the SAME turn: 2 cells cost 2s and
+			# stack onto the cumulative allowance (1 + 2 = 3). The
+			# clock ticks in real time between steps, so assert the
+			# delta around THIS action, not an absolute value.
+			var t1: float = _manager.turn_time_left
+			var m2 := _manager.player_move_to(_w(Vector2i(4, 1)))
+			_expect(bool(m2.get("ok", false)),
+				"2-cell move should succeed: %s" % str(m2))
+			_expect(is_equal_approx(_manager.turn_time_left,
+					t1 - 2.0 * CombatManager.MOVE_TIME_PER_CELL),
+				"2-cell move should cost 2s, got %.2f -> %.2f"
+				% [t1, _manager.turn_time_left])
+			_expect(pc != null and pc.move_cells_used == 3,
+				"split moves should accumulate, got %d"
+				% (pc.move_cells_used if pc != null else -1))
+			_mv_step = 3
+			return true
+		3:
+			# Insufficient time refuses BEFORE the resolver: no cell
+			# spent, no clock change, stable reason code.
+			var cell_before_t: Vector2i = pc.cell if pc != null else Vector2i.ZERO
+			_manager.turn_time_left = 0.5
+			var broke := _manager.player_move_to(_w(Vector2i(4, 2)))
+			_expect(not bool(broke.get("ok", true))
+				and broke.get("reason") == &"no_time",
+				"1-cell move with 0.5s left should fail no_time, got %s"
+				% str(broke))
+			_expect(is_equal_approx(_manager.turn_time_left, 0.5),
+				"no_time move must not consume time")
+			_expect(pc != null and pc.cell == cell_before_t
+				and pc.move_cells_used == 3,
+				"no_time move must not move or spend cells")
+			_manager.turn_time_left = 12.0
+			_mv_step = 4
+			return true
+		4:
+			# One more cell reaches the 4-cell cap exactly.
+			var t2: float = _manager.turn_time_left
+			var m3 := _manager.player_move_to(_w(Vector2i(4, 2)))
+			_expect(bool(m3.get("ok", false)),
+				"move reaching the 4-cell cap should succeed: %s" % str(m3))
+			_expect(pc != null and pc.move_cells_used == 4,
+				"cap move should spend the last cell")
+			_expect(is_equal_approx(_manager.turn_time_left,
+					t2 - CombatManager.MOVE_TIME_PER_CELL),
+				"cap move should cost 1s, got %.2f -> %.2f"
+				% [t2, _manager.turn_time_left])
+			_mv_step = 5
+			return true
+		5:
+			# Allowance exhausted: the next cell is refused by the
+			# resolver (move_allowance) and costs nothing.
+			var cell_before_a: Vector2i = pc.cell if pc != null else Vector2i.ZERO
+			var t3: float = _manager.turn_time_left
+			var over := _manager.player_move_to(_w(Vector2i(4, 3)))
+			_expect(not bool(over.get("ok", true))
+				and over.get("reason") == &"move_allowance",
+				"move past the allowance should fail move_allowance, got %s"
+				% str(over))
+			_expect(is_equal_approx(_manager.turn_time_left, t3)
+				and pc != null and pc.cell == cell_before_a
+				and pc.move_cells_used == 4,
+				"move_allowance must not move, spend cells, or time")
+			# Invalid path (the chair cell) is also free.
+			var bad := _manager.player_move_to(_w(Vector2i(3, 3)))
+			_expect(not bool(bad.get("ok", true))
+				and bad.get("reason") == &"unreachable",
+				"chair move should fail unreachable, got %s" % str(bad))
+			_expect(is_equal_approx(_manager.turn_time_left, t3)
+				and pc != null and pc.move_cells_used == 4,
+				"invalid move must not consume time or cells")
+			_expect(_manager.reachable_for_player().is_empty(),
+				"reachable set should be empty at the movement cap")
+			_mv_step = 6
+			return true
+		6:
+			# The allowance resets only when the next player turn
+			# begins — one full round must pass first.
+			_manager.player_end_turn()
+			_expect(session != null and session.is_turn(CombatManager.ENEMY_ID),
+				"turn should pass to the foe")
+			_manager.enemy_take_turn()
+			_expect(_manager.player_turn_active(),
+				"turn should return to the player")
+			_expect(pc != null and pc.move_cells_used == 0,
+				"new player turn must reset move_cells_used, got %d"
+				% (pc.move_cells_used if pc != null else -1))
+			_expect(_manager.turn_time_left == CombatManager.TURN_TIME_SECONDS,
+				"new player turn should reset the clock")
+			_expect(not _manager.reachable_for_player().is_empty(),
+				"reachable set should refill on the new turn")
+			_mv_step = 7
+			return true
+		7:
+			# Auto-expiration must NOT interrupt an active walk: the
+			# accepted move animates, the clock hits zero mid-step,
+			# and player_end_turn is refused until the tween drains.
+			var mv := _manager.player_move_to(_w(Vector2i(5, 2)))
+			_expect(bool(mv.get("ok", false)),
+				"expiry-test move should succeed: %s" % str(mv))
+			_expect(_manager.player_visual_busy(),
+				"walk animation should be running")
+			_manager.turn_time_left = 0.001
+			var resets_before := _manager.turn_reset_count
+			_manager._tick_turn_timer(0.01)
+			_expect(_manager.player_turn_active(),
+				"turn must not end while the walk animates")
+			_expect(_manager.turn_reset_count == resets_before,
+				"refused expiry must not bump the reset counter")
+			_expect(is_equal_approx(_manager.turn_time_left, 0.0),
+				"clock should sit at zero while the walk finishes")
+			_mv_step = 8
+			return true
+		8:
+			# Once the animation drains, the per-frame retry lands the
+			# deferred end_turn and the foe's turn begins.
+			if session != null:
+				_expect(session.is_turn(CombatManager.ENEMY_ID),
+					"expired clock should end the turn after the walk, got %s"
+					% str(session.current_combatant().id
+						if session.current_combatant() != null else &"none"))
+				# WASD must not move the player off-turn.
+				var off_cell: Vector2i = pc.cell if pc != null else Vector2i.ZERO
+				_manager._unhandled_input(_key(KEY_A))
+				_expect(pc != null and pc.cell == off_cell,
+					"WASD on the enemy turn must not move")
+			_manager.enemy_take_turn()
+			_expect(_manager.player_turn_active(),
+				"turn should return to the player for the WASD test")
+			_mv_step = 9
+			return true
+		9:
+			# WASD steps one cardinal cell through the normal action
+			# path: same 1s + 1-cell cost as a click-move.
+			var before: Vector2i = pc.cell if pc != null else Vector2i.ZERO
+			var t4: float = _manager.turn_time_left
+			_manager._unhandled_input(_key(KEY_A))
+			_expect(pc != null and pc.cell == before + Vector2i(-1, 0),
+				"KEY_A should step one cell, got %s -> %s"
+				% [before, pc.cell if pc != null else Vector2i.ZERO])
+			_expect(pc != null and pc.move_cells_used == 1,
+				"WASD step should spend 1 cell, got %d"
+				% (pc.move_cells_used if pc != null else -1))
+			_expect(is_equal_approx(_manager.turn_time_left,
+					t4 - CombatManager.MOVE_TIME_PER_CELL),
+				"WASD step should cost 1s")
+			_mv_step = 10
+			return true
+		10:
+			# A held-key echo repeats the request once the previous
+			# walk has drained (the frame wait guarantees that).
+			var before2: Vector2i = pc.cell if pc != null else Vector2i.ZERO
+			var echo := _key(KEY_D)
+			echo.echo = true
+			_manager._unhandled_input(echo)
+			_expect(pc != null and pc.cell == before2 + Vector2i(1, 0),
+				"held-key echo should step one cell back, got %s -> %s"
+				% [before2, pc.cell if pc != null else Vector2i.ZERO])
+			_expect(pc != null and pc.move_cells_used == 2,
+				"echo step should stack onto the allowance")
+			_mv_step = 11
+			return false
+	return false
+
+func _key(keycode: Key) -> InputEventKey:
+	var ev := InputEventKey.new()
+	ev.keycode = keycode
+	ev.physical_keycode = keycode
+	ev.pressed = true
+	return ev
 
 func _combatant(id: StringName) -> Combatant:
 	return _manager.session.get_combatant(id) if _manager.session != null else null
@@ -265,6 +503,81 @@ func _test_independent_enemy_turns() -> void:
 			"foes must not end stacked after their turns")
 		_expect(ec_a.id == CombatManager.ENEMY_ID and ec_b.id == &"enemy_2",
 			"foe combatant ids should be stable per spawn order")
+
+# ------------------------------------------------------------------
+# Action-time budget: accepted actions cost time, rejects are free,
+# and the clock — not a flag — limits how many fit in a turn
+# ------------------------------------------------------------------
+
+func _test_action_time_budget() -> void:
+	var session := _manager.session
+	var pc := _manager.player_combatant()
+	var ec_b := _combatant(&"enemy_2")
+	if session == null or pc == null or ec_b == null:
+		_expect(false, "missing combatants for budget test")
+		return
+	if not _manager.player_turn_active():
+		_expect(false, "budget test needs the player turn")
+		return
+	var cost := _manager.action_time_cost(&"attack")
+	# Deterministic board: player (54,55), foe B adjacent (54,56).
+	session.move_combatant_to(pc, _w(Vector2i(4, 5)), 0)
+	session.move_combatant_to(ec_b, _w(Vector2i(4, 6)), 0)
+	var t0: float = _manager.turn_time_left
+	# Accepted attack consumes exactly its cost.
+	var hp_b: int = ec_b.hp
+	var atk := _manager.player_attack(&"enemy_2")
+	_expect(bool(atk.get("ok", false)), "attack should land")
+	_expect(ec_b.hp == hp_b - 2, "attack should deal 2")
+	_expect(is_equal_approx(_manager.turn_time_left, t0 - cost),
+		"attack should consume %.1fs, got %.2f -> %.2f"
+		% [cost, t0, _manager.turn_time_left])
+	# A second attack in the SAME turn is allowed — the old
+	# one-action rule is gone; only the clock limits the turn.
+	var atk2 := _manager.player_attack(&"enemy_2")
+	_expect(bool(atk2.get("ok", false)),
+		"repeat attack should succeed under the time budget")
+	_expect(is_equal_approx(_manager.turn_time_left, t0 - 2.0 * cost),
+		"second attack should consume another %.1fs" % cost)
+	# Failed/invalid actions consume NOTHING: out-of-range attack.
+	var far_cell := _w(Vector2i(4, 6))
+	session.move_combatant_to(ec_b, _w(Vector2i(7, 7)), 0)
+	var t_mid: float = _manager.turn_time_left
+	var miss := _manager.player_attack(&"enemy_2")
+	_expect(not bool(miss.get("ok", true))
+		and miss.get("reason") == &"out_of_range",
+		"out-of-range attack should fail, got %s" % str(miss))
+	_expect(is_equal_approx(_manager.turn_time_left, t_mid),
+		"failed attack must not consume time")
+	# Insufficient time refuses BEFORE the resolver: no damage, no
+	# clock change, stable reason code.
+	session.move_combatant_to(ec_b, far_cell, 0)
+	var hp_b2: int = ec_b.hp
+	_manager.turn_time_left = cost - 0.25
+	var broke := _manager.player_attack(&"enemy_2")
+	_expect(not bool(broke.get("ok", true))
+		and broke.get("reason") == &"no_time",
+		"attack with <cost left should fail no_time, got %s" % str(broke))
+	_expect(ec_b.hp == hp_b2, "no_time attack must not deal damage")
+	_expect(is_equal_approx(_manager.turn_time_left, cost - 0.25),
+		"no_time refusal must not consume time")
+	var no_move := _manager.player_move_to(_w(Vector2i(4, 4)))
+	_expect(not bool(no_move.get("ok", true))
+		and no_move.get("reason") == &"no_time",
+		"move with <cost left should fail no_time")
+	# Restore the clock for the remaining phases.
+	_manager.turn_time_left = CombatManager.TURN_TIME_SECONDS
+	# Voluntary end still works and resets the clock next player turn.
+	_manager.player_end_turn()
+	_expect(not _manager.player_turn_active(),
+		"voluntary end should pass the turn")
+	if session.is_turn(CombatManager.ENEMY_ID):
+		_manager.enemy_take_turn()
+	if session.is_turn(&"enemy_2"):
+		_manager.enemy_take_turn(&"enemy_2")
+	_expect(_manager.player_turn_active(), "turn should cycle back")
+	_expect(_manager.turn_time_left == CombatManager.TURN_TIME_SECONDS,
+		"clock should reset to full on the next player turn")
 
 # ------------------------------------------------------------------
 # Click targeting picks the foe nearest the cursor
