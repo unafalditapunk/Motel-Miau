@@ -58,6 +58,9 @@ TESTS=(
     DebugChatSmokeTest
     EnemyWanderSmokeTest
     AmbientLightSmokeTest
+    CombatVfxSmokeTest
+    AdministrationSmokeTest
+    MultiEnemyCombatSmokeTest
 )
 
 if [ -n "$FILTER" ]; then

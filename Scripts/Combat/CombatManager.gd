@@ -20,6 +20,9 @@ const ENEMY_TEAM := &"enemies"
 const PLAYER_HP := 20
 const ENEMY_HP := 8
 const MOVE_BUDGET := 4
+## Seconds the player has per turn before the turn auto-ends.
+## Displayed by the hourglass UI; -1 = no active countdown.
+const TURN_TIME_SECONDS := 15.0
 ## Move-mode cell markers (Assets/Sprites/Combat/Tiles). Purely
 ## cosmetic — they never feed back into combat rules.
 const WALKABLE_TILE_PATH := "res://Assets/Sprites/Combat/Tiles/valid_walkable_cell_tile.png"
@@ -42,6 +45,9 @@ const WANDER_MAX_STEP := 1.0
 const WANDER_STEP_SECONDS := 0.22
 
 var player: Player
+## Every spawned enemy node, in spawn order. `enemy` below stays as
+## the first live entry for legacy single-enemy callers/tests.
+var enemies: Array[CombatEnemy] = []
 var enemy: CombatEnemy
 ## Persistent character progression (CharacterProgression node).
 ## Null in tests/fixtures — the player then fights with an empty
@@ -52,9 +58,34 @@ var resolver: CombatActionResolver
 var combat_grid: CombatGrid
 var ui: CombatUI
 var highlights: CombatHighlights
+## Procedural combat effects (slashes, impacts, float texts, lunges).
+var vfx: CombatVfx
+var _camera: WorldCamera
+## Ability id whose damage is resolving right now — set just before
+## resolver.use_ability so _on_attack_resolved can tint the generic
+## impact instead of double-playing a melee slash.
+var _pending_ability_fx := &""
+## Player HP snapshot for Esperanza heal detection on turn changes.
+var _prev_player_hp := -1
+var _hit_stop_armed := false
 
 var _player_combatant: Combatant
 var _enemy_combatant: Combatant
+## Seconds left on the player's turn clock (CombatManager.
+## TURN_TIME_SECONDS per player turn; frozen during enemy turns,
+## -1 outside combat). The hourglass UI reads this every frame.
+var turn_time_left := -1.0
+## Increments every time the player's turn ends (End Turn button,
+## Space, timer expiry, ends_turn abilities) — the UI plays the
+## hourglass reset animation once per increment.
+var turn_reset_count := 0
+## All enemy-team Combatants registered this encounter, in spawn
+## order (parallel to _combat_enemies).
+var _foe_combatants: Array[Combatant] = []
+## Enemy nodes pulled into the ACTIVE encounter (same room as the
+## player at start). Teardown frees exactly these — enemies in other
+## rooms keep wandering.
+var _combat_enemies: Array[CombatEnemy] = []
 var _enemy_thinking := false
 var _floor_manager: FloorManager
 var _floor_hooked := false
@@ -70,21 +101,20 @@ var _combat_room: Room
 ## while player_visual_busy() is true, but no session signal fires
 ## when the path drains — refresh on the busy->idle transition.
 var _player_anim_was_busy := false
-## Reachable-cell cache filled by refresh_highlights while MOVE
-## targeting is armed; the hover path preview reuses it so the BFS
-## runs once per mode entry, not per mouse frame.
-var _reachable_cache := {}
-## Last hovered cell the path preview was computed for; recomputes
-## only when the cursor actually changes cells.
-var _preview_cell := Vector2i.ZERO
-var _preview_valid := false
+## Change signature for the hover-driven move markers/path preview —
+## set_markers/set_preview rebuild sprites, so _update_move_hover
+## early-outs while nothing visible changed.
+var _hover_sig := ""
 var _walkable_tile: Texture2D
 var _path_tile: Texture2D
 ## Ambient wander state. wander_enabled is only set by
 ## spawn_prototype_enemy (the real game path) so test fixtures that
 ## call spawn_enemy_at directly never move on their own.
 var wander_enabled := false
-var _wander_grid: CombatGrid
+## Per-room CombatGrid cache for wander pathing (enemies can live
+## in different rooms now). Keyed by Room instance id.
+var _wander_grids := {}
+## Shared hop timer: when it expires ONE eligible enemy takes a step.
 var _wander_cooldown := 0.0
 
 func _ready() -> void:
@@ -102,6 +132,9 @@ func _ready() -> void:
 	add_child(highlights)
 	_walkable_tile = _load_tile(WALKABLE_TILE_PATH)
 	_path_tile = _load_tile(PATH_TILE_PATH)
+	vfx = CombatVfx.new()
+	vfx.name = "CombatVfx"
+	add_child(vfx)
 
 static func _load_tile(path: String) -> Texture2D:
 	# exists() guard: load() logs an engine error per missing file.
@@ -149,10 +182,12 @@ static func any_active(tree: SceneTree) -> bool:
 
 func _process(delta: float) -> void:
 	_ensure_floor_hook()
+	_prune_enemies()
 	_update_prompt()
-	_update_move_preview()
+	_update_move_hover()
 	_update_wander(delta)
 	_update_enemy_room_visuals()
+	_tick_turn_timer(delta)
 	var busy := player_visual_busy()
 	if _player_anim_was_busy and not busy and ui != null \
 			and session != null and session.state == CombatSession.State.ACTIVE:
@@ -178,28 +213,71 @@ func _unhandled_input(event: InputEvent) -> void:
 func _update_prompt() -> void:
 	if ui == null:
 		return
-	if enemy == null or not is_instance_valid(enemy):
+	var foe := _nearest_enemy_in_room()
+	if foe == null:
 		ui.set_prompt(Vector2.ZERO, false)
 		return
 	var prompt_on := _can_interact()
 	if prompt_on:
-		var screen_pos := get_viewport().get_canvas_transform() * enemy.global_position
+		var screen_pos := get_viewport().get_canvas_transform() * foe.global_position
 		ui.set_prompt(screen_pos, true)
 	else:
 		ui.set_prompt(Vector2.ZERO, false)
 
+## Drops enemy refs whose node is gone or queued for deletion. Tests
+## and floor teardown can free CombatEnemy nodes directly; stale
+## entries would corrupt spawn-order ids, enemy counts, and the
+## legacy `enemy` ref. Queued nodes still pass is_instance_valid
+## within the same frame, so the flag check matters.
+func _prune_enemies() -> void:
+	var kept: Array[CombatEnemy] = []
+	for foe in enemies:
+		if foe != null and is_instance_valid(foe) \
+				and not foe.is_queued_for_deletion():
+			kept.append(foe)
+	if kept.size() != enemies.size():
+		enemies = kept
+		_refresh_enemy_ref()
+
+## Live (not death-animating) enemy nodes sharing the player's room,
+## in spawn order (stable foe ids: enemy, enemy_2, ...).
+func _enemies_in_room(room: Room) -> Array[CombatEnemy]:
+	_prune_enemies()
+	var result: Array[CombatEnemy] = []
+	for foe in enemies:
+		if foe == null or not is_instance_valid(foe) or foe.death_pending:
+			continue
+		if foe.room == room:
+			result.append(foe)
+	return result
+
+## Nearest live enemy in the player's room, or null. Distance is
+## NOT filtered here — _can_interact applies INTERACT_RANGE.
+func _nearest_enemy_in_room() -> CombatEnemy:
+	if player == null or not is_instance_valid(player) or player.room == null:
+		return null
+	var best: CombatEnemy = null
+	var best_dist := 1 << 30
+	for foe in _enemies_in_room(player.room):
+		var dist := CombatGrid.get_distance(_player_world_cell(), foe.world_cell)
+		if dist < best_dist:
+			best_dist = dist
+			best = foe
+	return best
+
 func _can_interact() -> bool:
-	if enemy == null or not is_instance_valid(enemy):
+	var foe := _nearest_enemy_in_room()
+	if foe == null:
 		return false
 	if session != null:
 		return false
 	if player == null or not is_instance_valid(player) or player.room == null:
 		return false
-	if player.room != enemy.room or player._is_moving:
+	if player._is_moving:
 		return false
 	if not _mp_allows_combat() or _modal_open():
 		return false
-	return CombatGrid.get_distance(_player_world_cell(), enemy.world_cell) <= INTERACT_RANGE
+	return CombatGrid.get_distance(_player_world_cell(), foe.world_cell) <= INTERACT_RANGE
 
 func _modal_open() -> bool:
 	var tree := get_tree()
@@ -229,8 +307,21 @@ func start_encounter() -> bool:
 	if room == null or player.block_layer == null or room.grid == null:
 		return false
 
+	# Every live enemy sharing the player's room joins the fight.
+	var foes := _enemies_in_room(room)
+	if foes.is_empty():
+		return false
+	_combat_enemies = foes
 	combat_grid = CombatGrid.new()
 	combat_grid.setup(player.block_layer, room)
+	# Administration Mode marks: relocate both combatants onto random
+	# marked cells BEFORE the combatants capture their start cells.
+	_apply_battle_start_cells(room)
+	# Battle intro: all sprites drop onto their start cells.
+	if vfx != null:
+		vfx.play_drop_in(player)
+		for foe in foes:
+			vfx.play_drop_in(foe)
 	session = CombatSession.new()
 	session.setup(combat_grid)
 	_player_combatant = Combatant.new(PLAYER_ID, "You", PLAYER_TEAM,
@@ -240,20 +331,37 @@ func start_encounter() -> bool:
 	# with the combatant on teardown.
 	_player_combatant.skillset = CombatSkillset.from_progression(
 		character_progression)
-	_enemy_combatant = Combatant.new(ENEMY_ID, enemy.display_name, ENEMY_TEAM,
-		enemy.world_cell, ENEMY_HP, enemy.elevation,
-		enemy.height_units, MOVE_BUDGET, 1.0)
+	# One Combatant per enemy, in spawn order: the first keeps the
+	# legacy &"enemy" id, the rest get &"enemy_2", &"enemy_3"...
+	# Registration happens after the player's (see below) so turn
+	# order stays player-first, then foes in spawn order.
+	_enemy_combatant = null
+	_foe_combatants.clear()
+	for i in foes.size():
+		var foe := foes[i]
+		var foe_id: StringName = ENEMY_ID if i == 0 \
+			else StringName("enemy_%d" % (i + 1))
+		foe.combatant_id = foe_id
+		var foe_combatant := Combatant.new(foe_id, foe.display_name,
+			ENEMY_TEAM, foe.world_cell, ENEMY_HP, foe.elevation,
+			foe.height_units, MOVE_BUDGET, 1.0)
+		if i == 0:
+			_enemy_combatant = foe_combatant
+		_foe_combatants.append(foe_combatant)
 	# Signals connect before start(): start() emits the opening
 	# turn_changed, and the UI must see it.
 	session.turn_changed.connect(_on_turn_changed)
 	session.combatant_moved.connect(_on_combatant_moved)
 	session.attack_resolved.connect(_on_attack_resolved)
+	session.combatant_defeated.connect(_on_combatant_defeated)
 	session.encounter_ended.connect(_on_encounter_ended)
 	# Player registers first: registration order is turn order, so the
 	# player always opens the fight.
-	if not session.add_combatant(_player_combatant) \
-			or not session.add_combatant(_enemy_combatant) \
-			or not session.start():
+	_prev_player_hp = _player_combatant.hp
+	var registered := session.add_combatant(_player_combatant)
+	for foe_combatant in _foe_combatants:
+		registered = session.add_combatant(foe_combatant) and registered
+	if not registered or not session.start():
 		_teardown_session()
 		return false
 	resolver = CombatActionResolver.new()
@@ -262,6 +370,7 @@ func start_encounter() -> bool:
 	# CombatHighlights._draw early-returns without a grid.
 	highlights.grid = room.grid
 	ui.begin()
+	_combat_camera_zoom()
 	return true
 
 # ------------------------------------------------------------------
@@ -269,14 +378,29 @@ func start_encounter() -> bool:
 # ------------------------------------------------------------------
 
 func _on_turn_changed(combatant: Combatant, _round: int) -> void:
+	# Esperanza (Hope) heals on the player's turn cadence inside
+	# CombatSession._advance_turn — detect the HP jump here and show
+	# the green flourish at the player.
+	if _player_combatant != null and _prev_player_hp >= 0 \
+			and _player_combatant.hp > _prev_player_hp and vfx != null:
+		vfx.spawn_heal_number(_cell_canvas_pos(_player_combatant.cell),
+			_player_combatant.hp - _prev_player_hp)
+	_prev_player_hp = _player_combatant.hp if _player_combatant != null else -1
+	if combatant != null and combatant.id == PLAYER_ID \
+			and session != null and session.state == CombatSession.State.ACTIVE:
+		turn_time_left = TURN_TIME_SECONDS
 	if ui != null:
 		ui.refresh()
-	if combatant != null and combatant.id == ENEMY_ID \
+	if combatant != null and combatant.team == ENEMY_TEAM \
 			and session != null and session.state == CombatSession.State.ACTIVE:
-		_schedule_enemy_turn()
+		_schedule_enemy_turn(combatant.id)
 
 func _on_combatant_moved(combatant: Combatant, from: Vector2i,
 		to: Vector2i, _cost: int) -> void:
+	# A battle-intro drop tween still falling would fight the walk —
+	# kill it so the move animation owns the position.
+	if vfx != null:
+		vfx.cancel_drop(_combatant_node(combatant.id))
 	if combatant.id == PLAYER_ID and player != null and player.room != null:
 		if _pending_player_path.size() > 1:
 			# resolver.move already committed the logical destination;
@@ -293,12 +417,15 @@ func _on_combatant_moved(combatant: Combatant, from: Vector2i,
 		else:
 			# No path (teleport-style moves, tests): snap as before.
 			player.place_at(to - player.room.cell_origin, combatant.elevation)
-	elif combatant.id == ENEMY_ID and enemy != null:
-		var path := _path_between(combatant, from, to)
-		if path.size() > 1:
-			enemy.animate_to_path(path)
-		else:
-			enemy.place_at_world(to, combatant.elevation)
+	elif combatant.team == ENEMY_TEAM:
+		var node := _combatant_node(combatant.id)
+		if node is CombatEnemy:
+			var foe := node as CombatEnemy
+			var path := _path_between(combatant, from, to)
+			if path.size() > 1:
+				foe.animate_to_path(path)
+			else:
+				foe.place_at_world(to, combatant.elevation)
 	if ui != null:
 		ui.refresh()
 
@@ -314,29 +441,137 @@ func _on_attack_resolved(actor: Combatant, target: Combatant,
 	# no-op inside play_*).
 	if player != null and is_instance_valid(player):
 		if actor.id == PLAYER_ID:
-			_face_player_toward_enemy()
+			_face_player_toward_enemy(target.cell)
 			player.play_attack()
 		if target.id == PLAYER_ID:
 			player.play_attacked()
 			if target_hp <= 0:
 				player.play_death()
-	if enemy != null and is_instance_valid(enemy):
-		if actor.id == ENEMY_ID:
-			enemy.face_toward_world(_player_world_cell())
-			enemy.play_attack()
-		if target.id == ENEMY_ID:
-			enemy.play_attacked()
-			if target_hp <= 0:
-				enemy.play_death()
+	var actor_foe := _combatant_node(actor.id)
+	if actor_foe is CombatEnemy and is_instance_valid(actor_foe):
+		(actor_foe as CombatEnemy).face_toward_world(_player_world_cell())
+		(actor_foe as CombatEnemy).play_attack()
+	var target_foe := _combatant_node(target.id)
+	if target_foe is CombatEnemy and is_instance_valid(target_foe):
+		(target_foe as CombatEnemy).play_attacked()
+		if target_hp <= 0:
+			(target_foe as CombatEnemy).play_death()
+	_combat_feedback(actor, target, damage)
 
-## Turns the player sprite toward the enemy before its attack clip
-## so the swing reads in the right direction. Cardinal dominant-axis
-## pick, same convention as CombatEnemy._dominant_dir.
-func _face_player_toward_enemy() -> void:
-	if player == null or not is_instance_valid(player) \
-			or _player_combatant == null or _enemy_combatant == null:
+## Cosmetic hit feedback layered on the animation clips: lunge,
+## slash/impact, damage number, camera shake, hit-stop. Ability
+## damage arrives here too (resolver emits attack_resolved for it);
+## _pending_ability_fx retints the impact and suppresses the melee
+## slash so e.g. Gargaja reads as a glob, not a punch.
+func _combat_feedback(actor: Combatant, target: Combatant,
+		damage: int) -> void:
+	if vfx == null or player == null or player.room == null:
 		return
-	var delta := _enemy_combatant.cell - _player_combatant.cell
+	var ability_id := _pending_ability_fx
+	_pending_ability_fx = &""
+	var actor_node := _combatant_node(actor.id)
+	var actor_pos := _cell_canvas_pos(actor.cell)
+	var target_pos := _cell_canvas_pos(target.cell)
+	var impact_color := Color(1.0, 0.85, 0.55)
+	var slash_color := Color(1.0, 0.95, 0.8)
+	var big := false
+	var skip_slash := false
+	match ability_id:
+		&"frenzy":
+			impact_color = Color(1.0, 0.4, 0.3)
+			slash_color = Color(1.0, 0.35, 0.3)
+		&"putrid_phlegm":
+			impact_color = Color(0.55, 0.95, 0.4)
+			slash_color = impact_color
+			skip_slash = true
+		&"little_sacrifice":
+			impact_color = Color(0.6, 0.18, 0.22)
+			slash_color = Color(0.8, 0.3, 0.3)
+			big = true
+	# Lunges skip while the actor is mid-slide (its tween owns
+	# position) — attacks normally resolve standing still.
+	var actor_busy := actor_node is CombatEnemy \
+		and (actor_node as CombatEnemy).is_moving()
+	if actor_node != null and is_instance_valid(actor_node) \
+			and not actor_busy:
+		vfx.play_lunge(actor_node, target_pos)
+		if not skip_slash:
+			var angle := (target_pos - actor_pos).angle()
+			vfx.play_slash(actor_pos + (target_pos - actor_pos) * 0.35,
+				angle, slash_color)
+	vfx.play_impact(target_pos, impact_color, big)
+	vfx.spawn_damage_number(target_pos, damage,
+		Color(1.0, 0.45, 0.4) if target.id == PLAYER_ID
+		else Color(1.0, 0.95, 0.75))
+	_camera_shake(6.0 if big else 4.0)
+	_hit_stop()
+
+func _combatant_node(combatant_id: StringName) -> Node2D:
+	if combatant_id == PLAYER_ID:
+		return player
+	for foe in enemies:
+		if is_instance_valid(foe) and foe.combatant_id == combatant_id:
+			return foe
+	return null
+
+func _on_combatant_defeated(combatant: Combatant) -> void:
+	if vfx == null:
+		return
+	var node := _combatant_node(combatant.id)
+	if node == null or not is_instance_valid(node):
+		return
+	vfx.play_death_wisp(node.position)
+	_camera_shake(7.0)
+
+func _camera_shake(amount: float) -> void:
+	# Headless runs keep tests frame-deterministic — no random jitter.
+	if DisplayServer.get_name() == "headless":
+		return
+	var camera := _world_camera()
+	if camera != null:
+		camera.add_shake(amount)
+
+func _world_camera() -> WorldCamera:
+	if _camera == null or not is_instance_valid(_camera):
+		_camera = get_tree().root.find_child("WorldCamera",
+			true, false) as WorldCamera
+	return _camera
+
+## One-shot pull-back when a fight starts: jumps the zoom ladder to
+## the 0.5x level so the room overview frames the encounter. Not a
+## lock — the player can zoom/pan freely afterwards (0.5x is just
+## the last rung of the normal zoom cycle).
+func _combat_camera_zoom() -> void:
+	var camera := _world_camera()
+	if camera == null or camera.zoom_levels.is_empty():
+		return
+	for i in camera.zoom_levels.size():
+		if is_equal_approx(camera.zoom_levels[i], 0.5):
+			camera.set_zoom_level(i)
+			return
+
+## Brief global slow-down on impact — the classic hit-stop beat.
+## Real-time timer restores the scale even though time is dilated.
+func _hit_stop() -> void:
+	if _hit_stop_armed or DisplayServer.get_name() == "headless":
+		return
+	_hit_stop_armed = true
+	var previous := Engine.time_scale
+	Engine.time_scale = 0.05
+	get_tree().create_timer(0.09, true, false, true).timeout.connect(
+		func() -> void:
+			Engine.time_scale = previous
+			_hit_stop_armed = false)
+
+## Turns the player sprite toward the attacked enemy before its
+## attack clip so the swing reads in the right direction.
+## Cardinal dominant-axis pick, same convention as
+## CombatEnemy._dominant_dir.
+func _face_player_toward_enemy(target_cell: Vector2i) -> void:
+	if player == null or not is_instance_valid(player) \
+			or _player_combatant == null:
+		return
+	var delta := target_cell - _player_combatant.cell
 	var dir := Vector2i.ZERO
 	if absi(delta.x) >= absi(delta.y):
 		dir = Vector2i(signi(delta.x), 0)
@@ -376,17 +611,26 @@ func _teardown_session() -> void:
 	_enemy_combatant = null
 	_enemy_thinking = false
 	_pending_player_path = []
+	_pending_ability_fx = &""
+	_prev_player_hp = -1
 	_combat_room = null
-	_reachable_cache = {}
-	_preview_valid = false
+	_hover_sig = ""
+	turn_time_left = -1.0
 	highlights.grid = null
 	highlights.clear()
-	if enemy != null and is_instance_valid(enemy):
-		# A playing death clip frees itself on finish; freeing now
-		# would cut it off mid-animation.
-		if not enemy.death_pending:
-			enemy.queue_free()
-	enemy = null
+	# Every enemy that fought despawns with the encounter (prototype
+	# enemies are never persisted). A playing death clip frees itself
+	# on finish; freeing now would cut it off mid-animation. Enemies
+	# in OTHER rooms were never pulled in and keep wandering.
+	for foe in _combat_enemies:
+		if is_instance_valid(foe):
+			if not foe.death_pending:
+				foe.queue_free()
+			enemies.erase(foe)
+			foe.combatant_id = &""
+	_combat_enemies.clear()
+	_foe_combatants.clear()
+	_refresh_enemy_ref()
 	if ui != null:
 		ui.target_mode = CombatUI.TargetMode.IDLE
 
@@ -401,57 +645,81 @@ func _teardown_session() -> void:
 ## room's deemphasis ShaderMaterial so the enemy dims with its room —
 ## the shared material instance means emphasis tweens track it.
 func _update_enemy_room_visuals() -> void:
-	if enemy == null or not is_instance_valid(enemy):
+	if enemies.is_empty():
 		return
 	var world := get_tree().get_first_node_in_group(&"room_worlds") as RoomWorld
 	if world == null:
 		return  # no world context (bare test fixtures) — keep visible
 	var visuals := world.visuals
-	var room := enemy.room
-	enemy.visible = visuals != null \
-		and visuals.is_room_revealed(room)
-	enemy.set_room_deemphasis(
-		room.deemphasis_material if room != null else null)
+	for foe in enemies:
+		if foe == null or not is_instance_valid(foe):
+			continue
+		var room := foe.room
+		foe.visible = visuals != null \
+			and visuals.is_room_revealed(room)
+		foe.set_room_deemphasis(
+			room.deemphasis_material if room != null else null)
 
-## Drives the enemy's idle hops. Runs every frame but only acts when
-## wander_enabled (prototype spawn), no encounter is live, the enemy
-## is alive, and no slide tween is in flight — combat movement owns
-## animate_to_path while a session exists.
+## Drives every enemy's idle hops. Runs every frame but only acts
+## when wander_enabled (prototype spawn), no encounter is live, and
+## at least one enemy is alive, idle, and not mid-slide — combat
+## movement owns animate_to_path while a session exists. When the
+## shared cooldown expires ONE eligible enemy takes a step.
 func _update_wander(delta: float) -> void:
-	if not wander_enabled or session != null or enemy == null \
-			or not is_instance_valid(enemy) or enemy.death_pending:
+	_prune_enemies()
+	if not wander_enabled or session != null:
 		return
-	if enemy.is_moving():
+	var candidates: Array[CombatEnemy] = []
+	for foe in enemies:
+		if foe == null or not is_instance_valid(foe) or foe.death_pending:
+			continue
+		if foe.is_moving() or foe.room == null:
+			continue
+		candidates.append(foe)
+	if candidates.is_empty():
 		return
 	_wander_cooldown -= delta
 	if _wander_cooldown > 0.0:
 		return
 	_wander_cooldown = randf_range(WANDER_MIN_DELAY, WANDER_MAX_DELAY)
-	_wander_step()
+	_wander_step(candidates[randi() % candidates.size()])
+
+## Per-room CombatGrid for wander pathing, built lazily.
+func _wander_grid_for(room: Room) -> CombatGrid:
+	var key := room.get_instance_id()
+	var grid: CombatGrid = _wander_grids.get(key)
+	if grid == null:
+		grid = CombatGrid.new()
+		grid.setup(room.block_layer, room)
+		_wander_grids[key] = grid
+	return grid
 
 ## Picks a random standable room cell a few steps away (never the
-## player's cell or adjacent to it) and slides the enemy along the
-## CombatGrid path. The player's cell is also excluded from the path
+## player's cell or adjacent to it, never another enemy's cell) and
+## slides the enemy along the CombatGrid path. The player's cell and
+## every other live enemy's cell are also excluded from the path
 ## itself so hops route around them.
-func _wander_step() -> void:
-	var room := enemy.room
+func _wander_step(foe: CombatEnemy) -> void:
+	var room := foe.room
 	if room == null or room.block_layer == null or room.grid == null:
 		return
-	if _wander_grid == null:
-		_wander_grid = CombatGrid.new()
-		_wander_grid.setup(room.block_layer, room)
-	var target := _pick_wander_cell(room)
+	var grid := _wander_grid_for(room)
+	var target := _pick_wander_cell(room, foe, grid)
 	if target.x < 0:
 		return
 	var blocked: Array[Vector2i] = [_player_world_cell()]
-	var path := _wander_grid.get_path(enemy.world_cell,
-		_wander_grid.stand_elevation_at(enemy.world_cell), target,
-		WANDER_BUDGET, enemy.height_units, WANDER_MAX_STEP, blocked)
+	for other in enemies:
+		if other != foe and is_instance_valid(other) and not other.death_pending \
+				and other.room == room:
+			blocked.append(other.world_cell)
+	var path := grid.get_path(foe.world_cell,
+		grid.stand_elevation_at(foe.world_cell), target,
+		WANDER_BUDGET, foe.height_units, WANDER_MAX_STEP, blocked)
 	if path.size() < 2:
 		return
-	enemy.animate_to_path(path, WANDER_STEP_SECONDS)
+	foe.animate_to_path(path, WANDER_STEP_SECONDS)
 
-func _pick_wander_cell(room: Room) -> Vector2i:
+func _pick_wander_cell(room: Room, foe: CombatEnemy, grid: CombatGrid) -> Vector2i:
 	var candidates: Array[Vector2i] = []
 	var player_cell := _player_world_cell()
 	var player_here := player != null and is_instance_valid(player) \
@@ -462,15 +730,24 @@ func _pick_wander_cell(room: Room) -> Vector2i:
 			if not room.has_footprint_cell(local):
 				continue
 			var world_cell := room.world_cell_coordinates(local)
-			if world_cell == enemy.world_cell:
+			if world_cell == foe.world_cell:
 				continue
-			var dist := CombatGrid.get_distance(world_cell, enemy.world_cell)
+			var dist := CombatGrid.get_distance(world_cell, foe.world_cell)
 			if dist < 2 or dist > WANDER_RADIUS:
 				continue
 			if player_here and CombatGrid.get_distance(world_cell, player_cell) \
 					< WANDER_PLAYER_CLEARANCE:
 				continue
-			if not _wander_grid.can_stand(world_cell, enemy.height_units):
+			var taken := false
+			for other in enemies:
+				if other != foe and is_instance_valid(other) \
+						and not other.death_pending and other.room == room \
+						and other.world_cell == world_cell:
+					taken = true
+					break
+			if taken:
+				continue
+			if not grid.can_stand(world_cell, foe.height_units):
 				continue
 			candidates.append(world_cell)
 	if candidates.is_empty():
@@ -481,7 +758,7 @@ func _pick_wander_cell(room: Room) -> Vector2i:
 # Enemy turn (deterministic prototype AI)
 # ------------------------------------------------------------------
 
-func _schedule_enemy_turn() -> void:
+func _schedule_enemy_turn(enemy_id: StringName) -> void:
 	if _enemy_thinking:
 		return
 	_enemy_thinking = true
@@ -490,15 +767,17 @@ func _schedule_enemy_turn() -> void:
 	if not is_inside_tree() or session == null \
 			or session.state != CombatSession.State.ACTIVE:
 		return
-	if not session.is_turn(ENEMY_ID):
+	if not session.is_turn(enemy_id):
 		return
-	enemy_take_turn()
+	enemy_take_turn(enemy_id)
 
-## One full enemy turn, synchronous so tests can drive it directly:
-## attack when possible, else step toward the player through the same
-## CombatGrid/CombatActionResolver rules the player uses, attack again
-## if the move closed to range, then end the turn.
-func enemy_take_turn() -> void:
+## One full enemy turn for the given enemy combatant, synchronous so
+## tests can drive it directly: attack when possible, else step
+## toward the player through the same CombatGrid/CombatActionResolver
+## rules the player uses, attack again if the move closed to range,
+## then end the turn. enemy_id defaults to the first living enemy so
+## single-enemy callers keep working unchanged.
+func enemy_take_turn(enemy_id: StringName = &"") -> void:
 	# Local ref: a killing attack ends the encounter and _teardown
 	# nulls the member mid-turn; the session object itself stays
 	# valid and end_turn() safely no-ops once state leaves ACTIVE.
@@ -506,40 +785,55 @@ func enemy_take_turn() -> void:
 	if s == null or resolver == null or combat_grid == null \
 			or s.state != CombatSession.State.ACTIVE:
 		return
-	if _enemy_combatant == null or not _enemy_combatant.is_alive():
+	var cid := enemy_id
+	if cid == &"":
+		cid = _first_enemy_combatant_id()
+	var ec: Combatant = s.get_combatant(cid)
+	if ec == null or not ec.is_alive() or ec.team != ENEMY_TEAM:
 		s.end_turn()
 		return
 	if _player_combatant == null or not _player_combatant.is_alive():
 		s.end_turn()
 		return
-	if not _enemy_can_attack():
-		var dest := _enemy_best_move()
-		if dest != _enemy_combatant.cell:
-			resolver.move(ENEMY_ID, dest)
-	if _enemy_can_attack():
-		resolver.attack(ENEMY_ID, PLAYER_ID)
+	if not _enemy_can_attack(ec):
+		var dest := _enemy_best_move(ec)
+		if dest != ec.cell:
+			resolver.move(cid, dest)
+	if _enemy_can_attack(ec):
+		resolver.attack(cid, PLAYER_ID)
 	s.end_turn()
 
-func _enemy_can_attack() -> bool:
-	if _enemy_combatant == null or _player_combatant == null:
+## Id of the first living enemy-team combatant (registration order),
+## or &"" when none — the default target for no-arg player attacks.
+func _first_enemy_combatant_id() -> StringName:
+	if session == null:
+		return &""
+	for c in session.combatants:
+		if c.team == ENEMY_TEAM and c.is_alive():
+			return c.id
+	return &""
+
+func _enemy_can_attack(ec: Combatant) -> bool:
+	if ec == null or _player_combatant == null:
 		return false
-	if _enemy_combatant.act_used or not _player_combatant.is_alive():
+	if ec.act_used or not _player_combatant.is_alive():
 		return false
-	if CombatGrid.get_distance(_enemy_combatant.cell, _player_combatant.cell) != 1:
+	if CombatGrid.get_distance(ec.cell, _player_combatant.cell) != 1:
 		return false
-	return combat_grid.has_line_of_sight(_enemy_combatant.cell, _enemy_combatant.elevation,
-		_enemy_combatant.height, _player_combatant.cell, _player_combatant.elevation,
+	return combat_grid.has_line_of_sight(ec.cell, ec.elevation, ec.height,
+		_player_combatant.cell, _player_combatant.elevation,
 		_player_combatant.height)
 
 ## Greedy step: the reachable cell that minimizes Chebyshev distance
 ## to the player, ties broken by lower movement cost. Returns the
 ## enemy's own cell when nothing reachable improves the approach.
-func _enemy_best_move() -> Vector2i:
-	var blocked := _blocked_for(ENEMY_ID)
-	var reachable := combat_grid.get_reachable_cells(_enemy_combatant.cell,
-		_enemy_combatant.elevation, _enemy_combatant.move_budget,
-		_enemy_combatant.height, _enemy_combatant.max_step_height, blocked)
-	var best := _enemy_combatant.cell
+## Other combatants (including fellow enemies) block via _blocked_for.
+func _enemy_best_move(ec: Combatant) -> Vector2i:
+	var blocked := _blocked_for(ec.id)
+	var reachable := combat_grid.get_reachable_cells(ec.cell,
+		ec.elevation, ec.move_budget,
+		ec.height, ec.max_step_height, blocked)
+	var best := ec.cell
 	var best_dist := CombatGrid.get_distance(best, _player_combatant.cell)
 	var best_cost := 0
 	for cell in reachable:
@@ -560,6 +854,17 @@ func player_combatant() -> Combatant:
 
 func enemy_combatant() -> Combatant:
 	return _enemy_combatant
+
+## All living enemy-team combatants this encounter, in registration
+## (spawn) order. The UI uses this for the multi-foe HP readout.
+func enemy_combatants() -> Array[Combatant]:
+	var result: Array[Combatant] = []
+	if session == null:
+		return result
+	for c in session.combatants:
+		if c.team == ENEMY_TEAM and c.is_alive():
+			result.append(c)
+	return result
 
 ## True while the player's combat walk animation is still playing.
 ## Combat actions and turn end are refused until it finishes.
@@ -598,17 +903,21 @@ func _path_between(combatant: Combatant, from_cell: Vector2i,
 ## Reachable world cells for the player's Move targeting. Empty when
 ## it isn't the player's turn or movement is already spent.
 func reachable_for_player() -> Dictionary:
-	if not player_turn_active() or _player_combatant == null \
-			or _player_combatant.move_used or combat_grid == null:
+	if not player_turn_active():
+		return {}
+	return _display_reachable()
+
+## Reachable cells ignoring whose turn it is — the hover markers show
+## the move set "any moment of the fight" per design. Still gated by
+## move_used and a live combatant.
+func _display_reachable() -> Dictionary:
+	if _player_combatant == null or _player_combatant.move_used \
+			or combat_grid == null:
 		return {}
 	return combat_grid.get_reachable_cells(_player_combatant.cell,
 		_player_combatant.elevation, _player_combatant.move_budget,
 		_player_combatant.height, _player_combatant.max_step_height,
 		_blocked_for(PLAYER_ID))
-
-func select_move_mode() -> void:
-	if player_turn_active() and ui != null:
-		ui.set_target_mode(CombatUI.TargetMode.MOVE)
 
 func select_attack_mode() -> void:
 	if player_turn_active() and ui != null:
@@ -618,6 +927,23 @@ func player_end_turn() -> void:
 	if session != null and session.state == CombatSession.State.ACTIVE \
 			and session.is_turn(PLAYER_ID) and not player_visual_busy():
 		session.end_turn()
+		turn_reset_count += 1
+
+## Per-frame countdown for the player's turn clock. Runs only while
+## the player actually holds the turn; enemy turns freeze the value
+## (the hourglass hides then anyway). At zero the turn auto-ends —
+## player_end_turn no-ops while the walk animation is busy, so the
+## call is retried every frame until it lands.
+func _tick_turn_timer(delta: float) -> void:
+	if session == null or session.state != CombatSession.State.ACTIVE:
+		turn_time_left = -1.0
+		return
+	if not player_turn_active():
+		return
+	turn_time_left -= delta
+	if turn_time_left <= 0.0:
+		turn_time_left = 0.0
+		player_end_turn()
 
 ## Click resolution while a targeting mode is armed. Returns true
 ## when the click was consumed as a combat action.
@@ -626,34 +952,56 @@ func handle_world_click(world_cell: Vector2i) -> bool:
 			or player_visual_busy():
 		return false
 	match ui.target_mode:
-		CombatUI.TargetMode.MOVE:
-			var result := player_move_to(world_cell)
-			if bool(result.get("ok", false)):
-				ui.set_target_mode(CombatUI.TargetMode.IDLE)
-			return true
+		CombatUI.TargetMode.IDLE:
+			# Hover-driven movement: a click on a reachable cell walks
+			# there; unreachable clicks fall through untouched.
+			if player_turn_active() and not player_visual_busy() \
+					and _display_reachable().has(world_cell):
+				player_move_to(world_cell)
+				return true
+			return false
 		CombatUI.TargetMode.ATTACK:
-			# The sprite is taller than its cell, so clicks on the
-			# enemy's body land on neighbouring cells — accept anything
-			# within the armed ability's range of the target's cell.
+			# The sprite is taller than its cell, so clicks on an
+			# enemy's body land on neighbouring cells — accept the
+			# foe nearest the click when it sits within the armed
+			# ability's range of the click cell.
 			var ability_range := _armed_ability_range()
-			if _enemy_combatant != null \
-					and CombatGrid.get_distance(world_cell, _enemy_combatant.cell) <= ability_range:
-				# The pre-check only proves the CLICK landed near the
-				# enemy; the resolver still validates actor->target
+			var target := _enemy_at_click(world_cell, ability_range)
+			if target != null:
+				# The pre-check only proves the CLICK landed near a
+				# foe; the resolver still validates actor->target
 				# range/LOS. A failed use keeps the ability armed so
 				# the player can pick another target — the status
 				# line already carries the reason.
 				var result: Dictionary
 				if ui.armed_ability != &"":
-					result = player_use_ability(ui.armed_ability)
+					result = player_use_ability(ui.armed_ability, target.id)
 				else:
-					result = player_attack()
+					result = player_attack(target.id)
 				if bool(result.get("ok", false)):
 					ui.set_target_mode(CombatUI.TargetMode.IDLE)
 			else:
-				ui.set_status("Select the %s." % _enemy_combatant.display_name.to_lower())
+				ui.set_status("Select an enemy.")
 			return true
 	return false
+
+## Living enemy combatant nearest to a clicked world cell, or null
+## when the nearest foe is farther than max_dist (Chebyshev). This is
+## the click->target proxy: sprites are taller than their cells, so
+## the resolver still validates the real actor->target range.
+func _enemy_at_click(world_cell: Vector2i, max_dist: int) -> Combatant:
+	if session == null:
+		return null
+	var best: Combatant = null
+	var best_dist := max_dist + 1
+	for c in session.combatants:
+		if c.team != ENEMY_TEAM or not c.is_alive():
+			continue
+		var dist := CombatGrid.get_distance(world_cell, c.cell)
+		if dist < best_dist:
+			best_dist = dist
+			best = c
+	return best
 
 ## Chebyshev range of the currently armed ability, or 1 for the
 ## basic attack (armed_ability == &"").
@@ -685,12 +1033,15 @@ func _path_for_dest(world_cell: Vector2i) -> Array[Vector2i]:
 		return []
 	return _path_between(_player_combatant, _player_combatant.cell, world_cell)
 
-func player_attack() -> Dictionary:
+func player_attack(target_id: StringName = &"") -> Dictionary:
 	var result := {"ok": false, "reason": &"not_active"}
 	if player_visual_busy():
 		result["reason"] = &"moving"
 	elif resolver != null:
-		result = resolver.attack(PLAYER_ID, ENEMY_ID)
+		var tid := target_id
+		if tid == &"":
+			tid = _first_enemy_combatant_id()
+		result = resolver.attack(PLAYER_ID, tid)
 	if ui != null:
 		if bool(result.get("ok", false)):
 			ui.set_status("")
@@ -727,16 +1078,29 @@ func select_ability_mode(ability_id: StringName) -> void:
 		ui.armed_ability = ability_id
 		ui.set_target_mode(CombatUI.TargetMode.ATTACK)
 
-## Executes an equipped ability against the encounter's enemy (the
-## prototype has exactly one). Self-targeting abilities ignore the
-## target. A successful ends_turn ability (Drowsiness) ends the turn
+## Executes an equipped ability against an enemy combatant (the
+## prototype has no ally targeting). target_id defaults to the first
+## living enemy for back-compat; the UI passes the foe picked by
+## _enemy_at_click. Self-targeting abilities ignore the target. A
+## successful ends_turn ability (Drowsiness) ends the turn
 ## immediately, per design.
-func player_use_ability(ability_id: StringName) -> Dictionary:
+func player_use_ability(ability_id: StringName,
+		target_id: StringName = &"") -> Dictionary:
 	var result := {"ok": false, "reason": &"not_active"}
 	if player_visual_busy():
 		result["reason"] = &"moving"
-	elif resolver != null and _enemy_combatant != null:
-		result = resolver.use_ability(PLAYER_ID, ENEMY_ID, ability_id)
+	elif resolver != null:
+		var tid := target_id
+		if tid == &"":
+			tid = _first_enemy_combatant_id()
+		# Damage-dealing abilities retint the generic impact via
+		# _pending_ability_fx (consumed inside _on_attack_resolved).
+		var def := AbilityCatalog.ability(ability_id)
+		if int(def.get("damage", 0)) > 0:
+			_pending_ability_fx = ability_id
+		result = resolver.use_ability(PLAYER_ID, tid, ability_id)
+		if bool(result.get("ok", false)):
+			_play_ability_vfx(ability_id, result)
 		if bool(result.get("ok", false)) and bool(result.get("ends_turn", false)):
 			player_end_turn()
 	if ui != null:
@@ -746,64 +1110,182 @@ func player_use_ability(ability_id: StringName) -> Dictionary:
 			ui.set_status(ui.format_reason(result.get("reason", &"invalid")))
 	return result
 
-func refresh_highlights() -> void:
-	if highlights == null:
+## Themed flourish for a successfully used ability: projectile/Z's/
+## burst per AbilityCatalog id, plus a red self-damage number for
+## Pequeño sacrificio's backlash.
+func _play_ability_vfx(ability_id: StringName, result: Dictionary) -> void:
+	if vfx == null or player == null or not is_instance_valid(player):
 		return
-	var list: Array = []
-	if session != null and session.state == CombatSession.State.ACTIVE \
-			and ui != null and combat_grid != null and player != null \
-			and player.room != null:
-		match ui.target_mode:
-			CombatUI.TargetMode.MOVE:
-				_reachable_cache = reachable_for_player()
-				for cell in _reachable_cache:
-					list.append(_cell_marker(cell, _walkable_tile,
-						Color(0.3, 0.9, 0.4, 0.28)))
-			CombatUI.TargetMode.ATTACK:
-				_reachable_cache = {}
-				if _enemy_combatant != null:
-					list.append({
-						"pos": _cell_canvas_pos(_enemy_combatant.cell),
-						"color": Color(0.95, 0.3, 0.3, 0.35),
-					})
-			_:
-				_reachable_cache = {}
-	highlights.set_markers(list)
+	var caster_pos := _cell_canvas_pos(_player_combatant.cell) \
+		if _player_combatant != null else player.position
+	var target_pos := caster_pos
+	var target_node: Node2D = null
+	var tid := StringName(result.get("target_id", &""))
+	if tid != &"":
+		if session != null:
+			var tc := session.get_combatant(tid)
+			if tc != null:
+				target_pos = _cell_canvas_pos(tc.cell)
+		target_node = _combatant_node(tid)
+	vfx.play_ability(ability_id, caster_pos, target_pos, player, target_node)
+	var self_damage := int(result.get("self_damage", 0))
+	if self_damage > 0:
+		vfx.spawn_damage_number(player.position, self_damage,
+			Color(1.0, 0.45, 0.4))
+
+func refresh_highlights() -> void:
+	_update_move_hover()
+
+# ------------------------------------------------------------------
+# Battle start cells (Administration Mode)
+# ------------------------------------------------------------------
+
+## Keeps the legacy `enemy` ref pointing at the first live spawned
+## enemy (spawn order). Called after enemies are added or removed.
+func _refresh_enemy_ref() -> void:
+	enemy = null
+	for foe in enemies:
+		if is_instance_valid(foe) and not foe.is_queued_for_deletion():
+			enemy = foe
+			return
+
+## When the room's FloorRoomSpec marks ally/enemy start cells, picks
+## one random standable cell per side and relocates the combatants
+## before the encounter registers them. Each enemy gets its own
+## marked cell when the pool lasts; the rest keep their positions.
+## The ally pick excludes every foe's final cell. Empty/unusable
+## marks keep the legacy start positions. Runs only on the
+## single-player path — MP never reaches start_encounter.
+func _apply_battle_start_cells(room: Room) -> void:
+	if _floor_manager == null or _floor_manager.active_floor == null \
+			or room == null or combat_grid == null:
+		return
+	var spec := _floor_manager.active_floor.find_room_spec(room.room_coordinates)
+	if spec == null:
+		return
+	var player_cell := _player_world_cell()
+	var dealt := {}
+	var foe_cells: Array[Vector2i] = []
+	for foe in _combat_enemies:
+		if foe == null or not is_instance_valid(foe):
+			continue
+		# Marked picks must be un-dealt, not the player's cell, and
+		# not another foe's current cell (kept-position foes).
+		var options := _battle_candidates(spec.enemy_cells, room,
+			foe.height_units)
+		var filtered: Array[Vector2i] = []
+		for cell in options:
+			if dealt.has(cell) or cell == player_cell:
+				continue
+			var occupied := false
+			for other in _combat_enemies:
+				if other != foe and is_instance_valid(other) \
+						and other.world_cell == cell:
+					occupied = true
+					break
+			if not occupied:
+				filtered.append(cell)
+		if filtered.is_empty():
+			foe_cells.append(foe.world_cell)
+			continue
+		var pick: Vector2i = filtered[randi() % filtered.size()]
+		foe.place_at_world(pick, combat_grid.stand_elevation_at(pick))
+		dealt[pick] = true
+		foe_cells.append(pick)
+	var ally_candidates := _battle_candidates(spec.ally_cells, room,
+		player.height_units if player != null else 1.0)
+	for cell in foe_cells:
+		ally_candidates.erase(cell)
+	if not ally_candidates.is_empty():
+		var ally_cell: Vector2i = ally_candidates[randi() % ally_candidates.size()]
+		player.place_at(room.local_cell_coordinates(ally_cell),
+			combat_grid.stand_elevation_at(ally_cell))
+	for foe in _combat_enemies:
+		if foe != null and is_instance_valid(foe):
+			foe.face_toward_world(_player_world_cell())
+
+## Standable world cells for a spec's room-local marks, filtered
+## through the combat grid (blocks, occupancy rules, elevation).
+func _battle_candidates(local_cells: Array[Vector2i], room: Room,
+		height: float) -> Array[Vector2i]:
+	var candidates: Array[Vector2i] = []
+	for local in local_cells:
+		var world := room.world_cell_coordinates(local)
+		if combat_grid.can_stand(world, height):
+			candidates.append(world)
+	return candidates
 
 func _cell_canvas_pos(world_cell: Vector2i) -> Vector2:
 	var grid := player.room.grid
 	var elev := combat_grid.stand_elevation_at(world_cell) if combat_grid != null else 0.0
 	return grid.grid_to_screen_position(Vector2(world_cell), elev)
 
-## Hover path preview for MOVE targeting: while a reachable cell is
-## under the cursor, lay the path-tile sprite along the same
-## get_path route the walk animation will follow. Purely cosmetic —
-## it never feeds back into combat rules.
-func _update_move_preview() -> void:
+## Hover-driven move UX (replaces the old Move button + MOVE target
+## mode):
+## - Hovering the player's own cell reveals every reachable cell as a
+##   marker — during ANY moment of the fight, not just the player turn.
+## - On the player's turn, hovering a reachable cell lays the path
+##   tiles along the route the walk animation will take; hovering an
+##   unreachable cell shows nothing.
+## - ATTACK-mode targeting keeps its enemy marker instead.
+## Runs every frame but early-outs on _hover_sig so the sprite
+## rebuild inside set_markers/set_preview only happens on change.
+func _update_move_hover() -> void:
 	if highlights == null:
 		return
-	var active := ui != null and ui.target_mode == CombatUI.TargetMode.MOVE \
-		and session != null and session.state == CombatSession.State.ACTIVE \
-		and player_turn_active() and not player_visual_busy() \
-		and combat_grid != null and player != null and player.room != null
+	var active := session != null and session.state == CombatSession.State.ACTIVE \
+		and ui != null and combat_grid != null and player != null \
+		and player.room != null
 	if not active:
-		if _preview_valid:
-			_preview_valid = false
+		if _hover_sig != "":
+			_hover_sig = ""
+			highlights.set_markers([])
 			highlights.set_preview([])
 		return
-	var cell := ui.world_cell_at_mouse()
-	if _preview_valid and cell == _preview_cell:
+	_update_move_hover_at(ui.world_cell_at_mouse())
+
+## The hover visuals for one world cell, split out so tests can
+## inject a cell directly (warp_mouse is a no-op headless).
+func _update_move_hover_at(hover_cell: Vector2i) -> void:
+	var player_cell := _player_world_cell()
+	# Reachable markers only while pointing at the player's exact
+	# cell — neighbours of the avatar don't count.
+	var hovering_avatar := hover_cell == player_cell
+	var my_turn := player_turn_active()
+	var can_move := _player_combatant != null \
+		and not _player_combatant.move_used \
+		and not player_visual_busy()
+	# Reachable cells are only needed for the avatar-hover markers or
+	# a player-turn path preview — skip the BFS otherwise.
+	var need_reach := can_move and (hovering_avatar or my_turn)
+	var reachable := _display_reachable() if need_reach else {}
+	var sig := "%s|%s|%s|%s|%s" % [str(hover_cell), str(player_cell),
+		str(ui.target_mode), str(my_turn), str(reachable.keys())]
+	if sig == _hover_sig:
 		return
-	_preview_cell = cell
-	_preview_valid = true
-	var list: Array = []
-	if _path_tile != null and _player_combatant != null \
-			and _reachable_cache.has(cell):
-		var path := _path_for_dest(cell)
+	_hover_sig = sig
+	var markers: Array = []
+	if hovering_avatar and not reachable.is_empty():
+		for cell in reachable:
+			markers.append(_cell_marker(cell, _walkable_tile,
+				Color(0.3, 0.9, 0.4, 0.28)))
+	elif ui.target_mode == CombatUI.TargetMode.ATTACK:
+		if _enemy_combatant != null:
+			for foe_combatant in enemy_combatants():
+				markers.append({
+					"pos": _cell_canvas_pos(foe_combatant.cell),
+					"color": Color(0.95, 0.3, 0.3, 0.35),
+				})
+	highlights.set_markers(markers)
+	var preview: Array = []
+	if my_turn and can_move and reachable.has(hover_cell) \
+			and _path_tile != null:
+		var path := _path_for_dest(hover_cell)
 		# Skip index 0 — that's the player's own cell.
 		for i in range(1, path.size()):
-			list.append(_cell_marker(path[i], _path_tile, Color(1, 1, 1, 0)))
-	highlights.set_preview(list)
+			preview.append(_cell_marker(path[i], _path_tile,
+				Color(1, 1, 1, 0)))
+	highlights.set_preview(preview)
 
 ## Marker dict for one world cell: canvas pos plus the cell's surface
 ## z-depth so textured markers occlude like normal tiles. The color
@@ -831,27 +1313,35 @@ func _cell_marker(world_cell: Vector2i, texture: Texture2D,
 ## Spawns the prototype enemy on an explicit room-local cell. Used by
 ## tests and debug tooling; the game uses spawn_prototype_enemy().
 func spawn_enemy_at(room: Room, local_cell: Vector2i) -> CombatEnemy:
+	_prune_enemies()
 	if room == null or room.block_layer == null or room.grid == null:
 		return null
 	var world_cell := room.world_cell_coordinates(local_cell)
 	if world_cell == _player_world_cell():
 		push_warning("CombatManager: enemy spawn cell is the player's cell.")
 		return null
+	for foe in enemies:
+		if is_instance_valid(foe) and not foe.death_pending \
+				and foe.world_cell == world_cell:
+			push_warning("CombatManager: enemy spawn cell %s is occupied." % world_cell)
+			return null
 	var probe := CombatGrid.new()
 	probe.setup(room.block_layer, room)
 	if not probe.can_stand(world_cell, 2.0):
 		push_warning("CombatManager: enemy spawn cell %s is not standable." % world_cell)
 		return null
-	enemy = CombatEnemy.new()
-	enemy.name = "CombatEnemy"
-	enemy.room = room
-	enemy.grid = room.grid
-	enemy.block_layer = room.block_layer
-	enemy.world_cell = world_cell
-	enemy.elevation = probe.stand_elevation_at(world_cell)
-	add_child(enemy)
-	enemy.face_toward_world(_player_world_cell())
-	return enemy
+	var foe := CombatEnemy.new()
+	foe.name = "CombatEnemy"
+	foe.room = room
+	foe.grid = room.grid
+	foe.block_layer = room.block_layer
+	foe.world_cell = world_cell
+	foe.elevation = probe.stand_elevation_at(world_cell)
+	add_child(foe)
+	enemies.append(foe)
+	_refresh_enemy_ref()
+	foe.face_toward_world(_player_world_cell())
+	return foe
 
 ## Picks a standable cell a few steps from the player and spawns the
 ## prototype enemy there. Returns null when no suitable cell exists.
@@ -872,19 +1362,18 @@ func spawn_prototype_enemy() -> CombatEnemy:
 
 ## Debug/chat summon ("/summon slime"): places a prototype enemy on
 ## the first standable cardinal cell starting at the player's facing
-## direction, then perpendiculars, then behind. Returns a short
-## player-facing message. Refuses during combat, in multiplayer, and
-## while a live enemy already exists — the encounter system tracks a
-## single enemy.
+## direction, then perpendiculars, then behind. Multiple summons are
+## allowed — every live enemy in the room joins the next encounter.
+## Returns a short player-facing message. Refuses during combat and
+## in multiplayer.
 func summon_enemy_in_front() -> String:
+	_prune_enemies()
 	if session != null:
 		return "Can't summon during combat."
 	if player == null or not is_instance_valid(player) or player.room == null:
 		return "No player in the world."
 	if not _mp_allows_combat():
 		return "Summoning is single-player only."
-	if enemy != null and is_instance_valid(enemy) and not enemy.death_pending:
-		return "An enemy is already here — defeat it first."
 	var room := player.room
 	if room.block_layer == null or room.grid == null:
 		return "Room isn't ready."
@@ -902,6 +1391,14 @@ func summon_enemy_in_front() -> String:
 			continue
 		var world_cell := room.world_cell_coordinates(local)
 		if world_cell == _player_world_cell():
+			continue
+		var occupied := false
+		for foe in enemies:
+			if is_instance_valid(foe) and not foe.death_pending \
+					and foe.world_cell == world_cell:
+				occupied = true
+				break
+		if occupied:
 			continue
 		if not probe.can_stand(world_cell, 2.0):
 			continue
@@ -956,7 +1453,11 @@ func _on_floor_switched(_floor_def: Floor) -> void:
 	# in-flight combat walk so combat_move_active can't get stuck.
 	if player != null:
 		player.snap_to_surface()
-	if enemy != null and is_instance_valid(enemy):
-		enemy.queue_free()
-		enemy = null
-	_wander_grid = null
+	for foe in enemies.duplicate():
+		if is_instance_valid(foe):
+			foe.queue_free()
+	enemies.clear()
+	enemy = null
+	_combat_enemies.clear()
+	_foe_combatants.clear()
+	_wander_grids.clear()

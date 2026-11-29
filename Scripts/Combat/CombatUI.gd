@@ -3,7 +3,9 @@ extends CanvasLayer
 
 ## Combat interface: a Minecraft-style ability hotbar centered at the
 ## bottom of the screen, plus a compact information panel anchored
-## bottom-right (round/turn, HP, Move / End Turn, status, effects).
+## bottom-right (round/turn, HP, End Turn, status, effects). Movement
+## is hover-driven: hovering the avatar reveals reachable cells and
+## clicking one walks there — no Move button.
 ## All actions route through CombatManager, which routes them through
 ## CombatActionResolver — the UI never mutates combat state.
 ##
@@ -14,7 +16,7 @@ extends CanvasLayer
 ## keeps its highlight until another selection, a successful
 ## resolution, or Escape cancels targeting.
 
-enum TargetMode { IDLE, MOVE, ATTACK }
+enum TargetMode { IDLE, ATTACK }
 
 ## Hotbar slot button: a plain Button plus the ability it fronts, so
 ## the custom tooltip override can build the structured hover panel.
@@ -41,6 +43,25 @@ const KEYPAD_FPS := 8.0
 ## Gap between the keycap's bottom edge and the enemy's cell center —
 ## the sprite's head sits roughly 40-50px above its origin.
 const KEYPAD_GAP := 46.0
+## Health orb (bottom-left): tile000 = full HP … tile014 = near-dead.
+## The pack ships no tile013, so ORB_FRAMES lists the 14 real files;
+## the index is picked proportionally to hp/max_hp.
+const ORB_DIR := "res://Assets/UI/Sprites/health orb/"
+const ORB_FRAMES := [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14]
+const ORB_SIZE := 88.0
+const ORB_MARGIN := 0.0
+## Turn timer hourglass (bottom-right): tile000 = full clock …
+## tile015 = empty. Frame + number track the player's remaining
+## turn seconds (CombatManager.TURN_TIME_SECONDS per turn).
+const HG_DIR := "res://Assets/UI/Sprites/hourglass/"
+const HG_FRAMES := [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+const HG_SIZE := 88.0
+## Hourglass reset clip (animations/Resetting): played once each time
+## the player's turn ends, then the LAST frame holds until the next
+## player turn. Frames are NOT cropped — their opaque bounds differ
+## per frame and cropping would jitter the sprite.
+const HG_RESET_DIR := "res://Assets/UI/Sprites/hourglass/animations/Resetting/"
+const HG_RESET_FPS := 24.0
 
 var manager: CombatManager
 var target_mode := TargetMode.IDLE
@@ -52,7 +73,6 @@ var _title: Label
 var _hp: Label
 var _status: Label
 var _result: Label
-var _move_btn: Button
 var _end_btn: Button
 var _effects: Label
 var _prompt: AnimatedSprite2D
@@ -66,6 +86,27 @@ var _slot_buttons: Array[Button] = []
 var _slot_icons: Array[TextureRect] = []
 var _slot_numbers: Array[Label] = []
 var _slot_uses: Array[Label] = []
+## Health orb widgets (bottom-left, standalone).
+var _orb: Control
+var _orb_tex: TextureRect
+var _orb_hp: Label
+var _orb_textures: Array[Texture2D] = []
+## Turn-timer hourglass widgets (bottom-right, standalone).
+var _hg: Control
+var _hg_tex: TextureRect
+var _hg_time: Label
+var _hg_textures: Array[Texture2D] = []
+var _hg_frame := -1
+var _hg_seconds := -1
+## Reset-clip playback state: _hg_reset_seen tracks the manager's
+## turn_reset_count so each player-turn end triggers exactly one
+## play-through; _hg_reset_frame >= 0 means the clip owns the
+## texture (last frame holds through enemy turns).
+var _hg_reset_textures: Array[Texture2D] = []
+var _hg_reset_seen := -1
+var _hg_reset_frame := -1
+var _hg_reset_t := 0.0
+var _hg_was_active := false
 
 func _ready() -> void:
 	layer = 5
@@ -85,19 +126,19 @@ func _build() -> void:
 	add_child(_prompt)
 
 	# ------------------------------------------------------------------
-	# Combat information panel — bottom-right, compact.
+	# Combat information panel — top-center, compact.
 	# ------------------------------------------------------------------
 	_panel = PanelContainer.new()
-	_panel.anchor_left = 1.0
-	_panel.anchor_right = 1.0
-	_panel.anchor_top = 1.0
-	_panel.anchor_bottom = 1.0
-	_panel.offset_left = -204.0
-	_panel.offset_right = -8.0
-	_panel.offset_top = -104.0
-	_panel.offset_bottom = -8.0
-	_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
-	_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_panel.anchor_left = 0.5
+	_panel.anchor_right = 0.5
+	_panel.anchor_top = 0.0
+	_panel.anchor_bottom = 0.0
+	_panel.offset_left = -100.0
+	_panel.offset_right = 100.0
+	_panel.offset_top = 8.0
+	_panel.offset_bottom = 104.0
+	_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_panel.grow_vertical = Control.GROW_DIRECTION_END
 	PixelUi.style_panel(_panel)
 	_panel.visible = false
 	add_child(_panel)
@@ -123,16 +164,11 @@ func _build() -> void:
 	btn_row.add_theme_constant_override("separation", 6)
 	box.add_child(btn_row)
 
-	_move_btn = Button.new()
-	_move_btn.text = "Move"
-	PixelUi.style_button(_move_btn, true)
-	_move_btn.pressed.connect(func() -> void:
-		if manager != null:
-			manager.select_move_mode())
-	btn_row.add_child(_move_btn)
-
 	_end_btn = Button.new()
 	_end_btn.text = "End Turn"
+	# FOCUS_NONE: a focused button would swallow Space (ui_accept)
+	# before _unhandled_input sees it.
+	_end_btn.focus_mode = Control.FOCUS_NONE
 	PixelUi.style_button(_end_btn, true)
 	_end_btn.pressed.connect(func() -> void:
 		if manager != null:
@@ -185,6 +221,76 @@ func _build() -> void:
 	_slot_box.add_theme_constant_override("separation", int(SLOT_GAP))
 	hotbar_margin.add_child(_slot_box)
 
+	# ------------------------------------------------------------------
+	# Health orb — bottom-left, standalone. The texture frame tracks
+	# player HP proportionally; a centered label carries the numbers.
+	# ------------------------------------------------------------------
+	_orb = Control.new()
+	_orb.anchor_top = 1.0
+	_orb.anchor_bottom = 1.0
+	_orb.offset_left = ORB_MARGIN
+	_orb.offset_top = -ORB_SIZE - ORB_MARGIN
+	_orb.offset_right = ORB_MARGIN + ORB_SIZE
+	_orb.offset_bottom = -ORB_MARGIN
+	_orb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_orb.visible = false
+	add_child(_orb)
+
+	_orb_tex = TextureRect.new()
+	_orb_tex.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_orb_tex.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_orb_tex.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	_orb_tex.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_orb_tex.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_orb.add_child(_orb_tex)
+
+	_orb_hp = Label.new()
+	_orb_hp.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_orb_hp.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_orb_hp.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_orb_hp.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_orb_hp.add_theme_color_override(&"font_outline_color",
+		Color(0.0, 0.0, 0.0, 0.9))
+	_orb_hp.add_theme_constant_override(&"outline_size", 4)
+	PixelUi.style_label(_orb_hp, PixelUi.TEXT_COLOR, 10, true)
+	_orb.add_child(_orb_hp)
+
+	# ------------------------------------------------------------------
+	# Turn timer hourglass — bottom-right, standalone. Same treatment
+	# as the health orb: cropped frames + centered numeric readout.
+	# ------------------------------------------------------------------
+	_hg = Control.new()
+	_hg.anchor_left = 1.0
+	_hg.anchor_right = 1.0
+	_hg.anchor_top = 1.0
+	_hg.anchor_bottom = 1.0
+	_hg.offset_left = -HG_SIZE
+	_hg.offset_right = 0.0
+	_hg.offset_top = -HG_SIZE
+	_hg.offset_bottom = 0.0
+	_hg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hg.visible = false
+	add_child(_hg)
+
+	_hg_tex = TextureRect.new()
+	_hg_tex.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_hg_tex.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_hg_tex.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	_hg_tex.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_hg_tex.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hg.add_child(_hg_tex)
+
+	_hg_time = Label.new()
+	_hg_time.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_hg_time.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_hg_time.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_hg_time.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hg_time.add_theme_color_override(&"font_outline_color",
+		Color(0.0, 0.0, 0.0, 0.9))
+	_hg_time.add_theme_constant_override(&"outline_size", 4)
+	PixelUi.style_label(_hg_time, PixelUi.TEXT_COLOR, 10, true)
+	_hg.add_child(_hg_time)
+
 	_result = Label.new()
 	_result.anchor_left = 0.5
 	_result.anchor_right = 0.5
@@ -212,11 +318,13 @@ func begin() -> void:
 	_build_slots()
 	_panel.visible = true
 	_hotbar.visible = true
+	_orb.visible = true
 	refresh()
 
 func hide_ui() -> void:
 	_panel.visible = false
 	_hotbar.visible = false
+	_orb.visible = false
 	_prompt.visible = false
 	_result.visible = false
 	_result_left = 0.0
@@ -234,26 +342,79 @@ func refresh() -> void:
 	_title.text = "Round %d — %s" % [
 		session.round_number, current.display_name if current != null else "?"]
 	var pc := manager.player_combatant()
-	var ec := manager.enemy_combatant()
-	if pc != null and ec != null:
-		_hp.text = "You %d/%d    %s %d/%d" % [
-			pc.hp, pc.max_hp, ec.display_name, ec.hp, ec.max_hp]
+	var foes := manager.enemy_combatants()
+	if pc != null:
+		if foes.size() == 1:
+			_hp.text = "You %d/%d    %s %d/%d" % [
+				pc.hp, pc.max_hp, foes[0].display_name,
+				foes[0].hp, foes[0].max_hp]
+		elif foes.size() > 1:
+			var chunks: Array[String] = []
+			for foe in foes:
+				chunks.append("%d/%d" % [foe.hp, foe.max_hp])
+			_hp.text = "You %d/%d    Foes %s" % [
+				pc.hp, pc.max_hp, " ".join(chunks)]
+		else:
+			_hp.text = "You %d/%d" % [pc.hp, pc.max_hp]
+		_set_orb(pc.hp, pc.max_hp)
 	var busy: bool = manager.player_visual_busy()
 	var my_turn := session.state == CombatSession.State.ACTIVE \
 		and current != null and current.id == CombatManager.PLAYER_ID
-	_move_btn.disabled = not my_turn or busy or (pc != null and pc.move_used)
 	_end_btn.disabled = not my_turn or busy
 	_refresh_slot_states(my_turn, busy, pc)
 	_refresh_effects()
 	manager.refresh_highlights()
+
+## Points the health orb at the frame matching hp/max_hp (full =
+## tile000, empty = tile014) and stamps the numeric readout in the
+## center. Textures load lazily on first combat refresh.
+func _set_orb(hp: int, max_hp: int) -> void:
+	if _orb_tex == null:
+		return
+	if _orb_textures.is_empty():
+		for i in ORB_FRAMES:
+			var tex := _load_cropped_frame(ORB_DIR, i)
+			if tex != null:
+				_orb_textures.append(tex)
+	if _orb_textures.is_empty():
+		return
+	# The art's opaque region is taller than wide — size the control
+	# to the texture aspect so KEEP_ASPECT_CENTERED fills it flush
+	# instead of letterboxing inside a square box.
+	var ts := _orb_textures[0].get_size()
+	if ts.y > 0:
+		_orb.offset_right = ORB_MARGIN + snappedf(
+			ORB_SIZE * ts.x / ts.y, 0.5)
+	var ratio := clampf(float(hp) / float(maxi(max_hp, 1)), 0.0, 1.0)
+	var idx := clampi(roundi((1.0 - ratio) * (_orb_textures.size() - 1)),
+		0, _orb_textures.size() - 1)
+	_orb_tex.texture = _orb_textures[idx]
+	_orb_hp.text = "%d/%d" % [hp, maxi(max_hp, 1)]
+
+## Loads one UI frame cropped to its opaque pixels — the source
+## tiles carry a few px of transparent padding that would otherwise
+## show as a gap between the art and the screen edge. Goes through
+## load()/get_image() (not Image.load_from_file) so it survives export.
+func _load_cropped_frame(dir: String, index: int) -> Texture2D:
+	var src := load(dir + "tile%03d.png" % index) as Texture2D
+	if src == null:
+		return null
+	var img := src.get_image()
+	if img == null:
+		return src
+	var used := img.get_used_rect()
+	if used.size.x > 0 and used.size.y > 0 \
+			and used.size != img.get_size():
+		img = img.get_region(used)
+	return ImageTexture.create_from_image(img)
 
 func set_status(text: String) -> void:
 	_status.text = text
 
 func set_target_mode(mode: TargetMode) -> void:
 	target_mode = mode
-	# Only ATTACK-mode click targeting keeps an armed ability; MOVE
-	# and IDLE release it so the slot highlight clears.
+	# Only ATTACK-mode click targeting keeps an armed ability; IDLE
+	# releases it so the slot highlight clears.
 	if mode != TargetMode.ATTACK:
 		armed_ability = &""
 	refresh()
@@ -586,6 +747,7 @@ func format_reason(reason: StringName) -> String:
 func show_result(text: String) -> void:
 	_panel.visible = false
 	_hotbar.visible = false
+	_orb.visible = false
 	_result.text = text
 	_result.visible = true
 	_result_left = RESULT_SECONDS
@@ -634,6 +796,95 @@ func _process(delta: float) -> void:
 		_result_left -= delta
 		if _result_left <= 0.0:
 			_result.visible = false
+	_update_hourglass(delta)
+
+## Per-frame hourglass refresh. Three states:
+##  - player turn: countdown frames (tile000 full … tile015 empty)
+##    + seconds-left number;
+##  - turn just ended: the Resetting clip plays once, then its LAST
+##    frame holds through the enemy turns;
+##  - next player turn: countdown resumes.
+## The widget stays visible for the whole encounter — it only hides
+## outside combat.
+func _update_hourglass(delta: float) -> void:
+	if _hg == null:
+		return
+	var in_combat := manager != null and manager.session != null \
+		and manager.session.state == CombatSession.State.ACTIVE
+	if not in_combat:
+		_hg.visible = false
+		_hg_was_active = false
+		_hg_reset_frame = -1
+		return
+	if not _hg_was_active:
+		# Entering an encounter: sync the reset baseline so a count
+		# carried over from a previous fight doesn't replay the clip.
+		_hg_was_active = true
+		_hg_reset_seen = manager.turn_reset_count
+		_hg_reset_frame = -1
+	_hg.visible = true
+	# A player-turn end triggers exactly one reset play-through.
+	if manager.turn_reset_count != _hg_reset_seen:
+		_hg_reset_seen = manager.turn_reset_count
+		_hg_reset_frame = 0
+		_hg_reset_t = 0.0
+		_hg_reset_textures.clear()
+		var ri := 0
+		while ResourceLoader.exists(
+				HG_RESET_DIR + "tile%03d.png" % ri):
+			var raw := load(HG_RESET_DIR + "tile%03d.png" % ri) \
+				as Texture2D
+			if raw != null:
+				_hg_reset_textures.append(raw)
+			ri += 1
+		_hg_time.text = ""
+		if not _hg_reset_textures.is_empty():
+			_hg_tex.texture = _hg_reset_textures[0]
+	if _hg_reset_frame >= 0:
+		if _hg_reset_textures.is_empty():
+			_hg_reset_frame = -1
+		else:
+			_hg_reset_t += delta
+			var f := mini(int(_hg_reset_t * HG_RESET_FPS),
+				_hg_reset_textures.size() - 1)
+			if f != _hg_reset_frame:
+				_hg_reset_frame = f
+				_hg_tex.texture = _hg_reset_textures[f]
+			# Reset frames are squarer art (48x48) than the cropped
+			# static tiles (52x63) — a square control lets them fill
+			# at the same on-screen height instead of letterboxing.
+			_hg.offset_left = -HG_SIZE
+			if manager.player_turn_active():
+				# Next player turn began — hand back to the countdown.
+				_hg_reset_frame = -1
+				_hg_frame = -1
+				_hg_seconds = -1
+			else:
+				# Enemy turns: play through, then hold the last frame.
+				if f >= _hg_reset_textures.size() - 1:
+					_hg_time.text = "0"
+				return
+	if _hg_textures.is_empty():
+		for i in HG_FRAMES:
+			var tex := _load_cropped_frame(HG_DIR, i)
+			if tex != null:
+				_hg_textures.append(tex)
+	if _hg_textures.is_empty():
+		return
+	var ts := _hg_textures[0].get_size()
+	if ts.y > 0:
+		_hg.offset_left = -snappedf(HG_SIZE * ts.x / ts.y, 0.5)
+	var total := CombatManager.TURN_TIME_SECONDS
+	var left := clampf(manager.turn_time_left, 0.0, total)
+	var idx := clampi(roundi((1.0 - left / total) \
+		* (_hg_textures.size() - 1)), 0, _hg_textures.size() - 1)
+	if idx != _hg_frame:
+		_hg_frame = idx
+		_hg_tex.texture = _hg_textures[idx]
+	var secs := int(ceil(left))
+	if secs != _hg_seconds:
+		_hg_seconds = secs
+		_hg_time.text = str(secs)
 
 func _unhandled_input(event: InputEvent) -> void:
 	if not _panel.visible or _result.visible:
@@ -641,8 +892,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey:
 		_handle_hotbar_key(event as InputEventKey)
 		return
-	if target_mode == TargetMode.IDLE:
-		return
+	# Clicks are handled in EVERY target mode: IDLE clicks on
+	# reachable cells move the player (hover-driven movement),
+	# ATTACK clicks resolve the armed ability.
 	if not (event is InputEventMouseButton):
 		return
 	var mouse_button := event as InputEventMouseButton
@@ -657,6 +909,13 @@ func _unhandled_input(event: InputEvent) -> void:
 ## the only context where the panel is visible.
 func _handle_hotbar_key(key_event: InputEventKey) -> void:
 	if not key_event.pressed or key_event.echo:
+		return
+	if key_event.keycode == KEY_SPACE:
+		# Space passes the turn — same guard chain as the End Turn
+		# button (active session, player's turn, no walk in flight).
+		if manager != null:
+			manager.player_end_turn()
+		get_viewport().set_input_as_handled()
 		return
 	if key_event.keycode == KEY_ESCAPE:
 		if target_mode != TargetMode.IDLE:

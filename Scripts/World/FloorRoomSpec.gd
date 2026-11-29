@@ -31,6 +31,14 @@ extends Resource
 ## written to room saves, and excluded from placed-content counts so
 ## the room stays deletable. Set by the FloorEditor Create Room tool.
 @export var scatter_ground := false
+## Battle start cells in ROOM-LOCAL coordinates (same space as
+## Room.grid_position): Administration Mode marks where allies and
+## enemies may begin a fight in this room. CombatManager picks one
+## random standable cell per side when an encounter starts; empty
+## lists keep the legacy start positions. Serialized with the layout
+## like spawn_points.
+@export var ally_cells: Array[Vector2i] = []
+@export var enemy_cells: Array[Vector2i] = []
 
 ## Global cell rects that make up this spec's footprint: the stored
 ## sections, or the single global_origin+size rectangle.

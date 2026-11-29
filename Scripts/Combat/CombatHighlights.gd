@@ -12,9 +12,8 @@ extends Node2D
 ## queries the grid itself.
 
 var grid: IsometricGrid
-## Global alpha applied to textured markers — the cell/path tiles
-## are loud enough to read through at ~45%.
-const TILE_ALPHA := 0.6
+## Global alpha applied to textured markers.
+const TILE_ALPHA := 1.0
 ## Array of {pos: Vector2, color: Color, texture: Texture2D, depth: int}.
 ## A non-null texture is drawn by a pooled Sprite2D, not by _draw.
 var markers: Array = []

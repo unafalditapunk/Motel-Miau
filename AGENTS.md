@@ -36,7 +36,9 @@ PortalLifecycleSmokeTest, TransitionOverlaySmokeTest,
 AvatarPanelSmokeTest, CombatGridSmokeTest,
 CombatSessionSmokeTest, CombatEncounterSmokeTest,
 MutantCursedSmokeTest, CombatHotbarSmokeTest, DebugChatSmokeTest,
-EnemyWanderSmokeTest, TileVariantSmokeTest, AmbientLightSmokeTest.
+EnemyWanderSmokeTest, TileVariantSmokeTest, AmbientLightSmokeTest,
+CombatVfxSmokeTest, AdministrationSmokeTest,
+MultiEnemyCombatSmokeTest.
 Each prints `<NAME>_SMOKE: OK`. Tests that touch the filesystem redirect
 `RoomSaveSystem.save_dir`/`FloorSaveSystem.save_root` to a
 `user://smoke_*` scratch dir so they never write to the real saves.
@@ -61,7 +63,19 @@ Turn-based combat lives in `Scripts/Combat/`:
   `CombatEnemy` in the entry room on single-player boots only
   (`_net_args.is_empty()`); net peers never spawn and
   `try_interact` refuses while a MultiplayerManager mode is active.
-  E within Chebyshev range 2 starts the encounter; `CombatManager.
+  Encounters support MULTIPLE enemies: every live enemy in the
+  player's room joins the fight (`_enemies_in_room`), each gets its
+  own `Combatant` with id `enemy`, `enemy_2`, ... in spawn order
+  (assigned to `CombatEnemy.combatant_id`), its own turn
+  (`enemy_take_turn(id)` — no-arg defaults to the first living foe),
+  and its own HP bar entry in the UI (`enemy_combatants()`). The
+  legacy `enemy`/`_enemy_combatant`/`enemy_combatant()` accessors
+  still point at the FIRST foe for back-compat; `enemies` is the
+  tracked array and `_prune_enemies()` drops nodes that were freed
+  or queued for deletion outside the manager. E within Chebyshev
+  range 2 of the NEAREST enemy starts the encounter; click targeting
+  picks the living foe nearest the cursor (`_enemy_at_click`).
+  `CombatManager.
   any_active(tree)` is the input lock checked by Player movement,
   BlockPlacementController, FloorPanel, AvatarPanel, and FloorEditor.
 - `CombatUI` (CanvasLayer): Minecraft-style ability hotbar
@@ -69,11 +83,39 @@ Turn-based combat lives in `Scripts/Combat/`:
   1-9 + click select; `AbilitySlotButton` inner class builds a
   structured custom tooltip; Esc cancels targeting; the armed slot
   keeps its highlight until another pick or a successful use) plus
-  a compact info panel bottom-right (round/turn/HP, Move / End
-  Turn, status, Somnolencia/Esperanza effects). The basic Attack
-  button was removed — abilities cover it. Click-to-target via
-  `handle_world_click`; a FAILED ability use keeps the slot armed
-  (only success disarms). Interact prompt: animated E-keycap sprite
+  a compact info panel TOP-CENTER (round/turn/HP, End Turn,
+  status, Somnolencia/Esperanza effects). Space also ends the turn
+  (`_handle_hotbar_key` -> `player_end_turn`; buttons are FOCUS_NONE
+  so Space can't be eaten by ui_accept). Two standalone corner
+  widgets mirror each other: the health ORB bottom-left
+  (`Assets/UI/Sprites/health orb/`, tile000=full … tile014≈empty —
+  the pack has no tile013) showing `cur/max` HP centered on the
+  sprite, and the turn TIMER hourglass bottom-right
+  (`Assets/UI/Sprites/hourglass/`, tile000=full … tile015=empty)
+  showing seconds-left centered, visible only on the player's turn.
+  Both are 88px Controls flush at the corner (0 margin);
+  `_load_cropped_frame` crops each tile to its opaque pixels (the
+  source art has transparent padding) and the control is sized to
+  the texture aspect so nothing letterboxes. The hourglass is
+  driven per-frame by `_update_hourglass` off
+  `CombatManager.turn_time_left` — a 15s clock
+  (`TURN_TIME_SECONDS`) reset on every player `turn_changed`,
+  ticked in `_process` via `_tick_turn_timer`, frozen during enemy
+  turns, and auto-calling `player_end_turn()` at zero (retried
+  each frame while the walk animation is busy). At encounter start,
+  Administration-Mode battle cells relocate both combatants to random
+  marked cells (`_apply_battle_start_cells`). Movement is hover-driven
+  (no Move button, no MOVE target mode): `CombatManager.
+  _update_move_hover` runs every frame — hovering the player's exact
+  cell reveals all
+  reachable cells as markers during ANY moment of the fight, and on
+  the player's turn hovering a reachable cell lays the path tiles
+  along the route; unreachable hovers show nothing. IDLE-mode
+  `handle_world_click` walks to a clicked reachable cell. The basic
+  Attack button was removed — abilities cover it. Click-to-target
+  via `handle_world_click`; a FAILED ability use keeps the slot
+  armed (only success disarms). Interact prompt: animated E-keycap
+  sprite
   (`Assets/UI/Sprites/e keycap/animations/Idle`, 9f loop @8fps,
   NEAREST) floating above the enemy in screen space while in range —
   `KEYPAD_GAP` sets the bottom-edge lift; missing art hides it.
@@ -89,26 +131,52 @@ Turn-based combat lives in `Scripts/Combat/`:
   clips are triggered by CombatManager's attack_resolved hook and
   queue behind any in-flight walk slide; death_pending defers
   teardown's queue_free until the clip finishes.
-- Ambient wander: `spawn_prototype_enemy` sets `wander_enabled`;
-  `CombatManager._update_wander` (in `_process`) then hops the enemy
-  every ~2.5–5s to a random standable room cell via `CombatGrid.
+- Ambient wander: `spawn_prototype_enemy`/`summon_enemy_in_front`
+  sets `wander_enabled`; `CombatManager._update_wander` (in
+  `_process`) then hops ONE eligible enemy every ~2.5–5s to a
+  random standable room cell via `CombatGrid.
   get_path` + `enemy.animate_to_path(path, WANDER_STEP_SECONDS)`
   (0.22s/cell — slower than the 0.12s combat pace; animate_to_path
   takes an optional step_seconds). Never during an active session,
   never while a slide tween runs, never onto the player's cell or
-  adjacent to it (the player's cell is also an extra_blocked path
-  cell). `spawn_enemy_at` fixtures do NOT wander — tests stay
+  adjacent to it, and never onto another live enemy's cell (the
+  player's cell and fellow foes are extra_blocked path cells).
+  `spawn_enemy_at` fixtures do NOT wander — tests stay
   deterministic. `CombatEnemy.is_moving()` exposes the tween state.
+- Combat VFX (`CombatVfx`, Scripts/Combat): child of CombatManager,
+  world space at canvas origin. All art is PROCEDURAL — five
+  ImageTextures generated once into a static cache (slash arc,
+  impact star, soft blob, splat, shard) tinted via modulate, plus a
+  `FloatText` inner class that draw_strings rising damage/heal
+  numbers and "Z"s with ThemeDB.fallback_font. `_on_attack_resolved`
+  calls `_combat_feedback`: lunge tween toward the target (skipped
+  while the enemy's walk tween owns its position), slash arc angled
+  at the target, impact burst, "-N" float text (red on the player),
+  camera shake + hit-stop. `_pending_ability_fx` (set in
+  player_use_ability before resolver.use_ability) retints the
+  generic impact per ability — frenzy=crimson, putrid_phlegm=green
+  (and suppresses the melee slash), little_sacrifice=dark red big —
+  and `vfx.play_ability` adds the themed flourish (phlegm lobbed
+  projectile, drowsiness staggered Z's + blue pulse, sacrifice
+  self-flash). `combatant_defeated` spawns death wisps. Esperanza
+  heals are caught in `_on_turn_changed` by diffing `_prev_player_hp`
+  → green "+N". `WorldCamera.add_shake(amount)` drives a decaying
+  `offset` jitter rewritten every _process frame; `_hit_stop` dips
+  `Engine.time_scale` to 0.05 for 90ms REAL time (ignore_time_scale
+  timer) — both gated off under `--headless` for test determinism.
 - `/summon slime` (DebugChat → `CombatManager.summon_enemy_in_front`):
   spawns a prototype enemy on the first standable cardinal cell
   starting at the player's `facing_direction` (then perpendiculars,
-  then behind), faces it at the player, enables wandering, and
-  refuses during combat, in multiplayer, or while a live enemy
-  exists (single-enemy encounter invariant).
-- Enemy turn: `enemy_take_turn()` — attack if range-1 + LOS, else
-  greedy step minimizing Chebyshev distance to the player through the
-  same resolver, attack again if in range, end turn. Deterministic;
-  `enemy_turn_delay` paces it in game.
+  then behind), faces it at the player, enables wandering. Multiple
+  summons are allowed — every live enemy in the room joins the next
+  encounter; refuses during combat and in multiplayer.
+- Enemy turn: `enemy_take_turn(enemy_id)` — attack if range-1 + LOS,
+  else greedy step minimizing Chebyshev distance to the player
+  through the same resolver (other combatants incl. fellow enemies
+  block via `_blocked_for`), attack again if in range, end turn.
+  Deterministic; `enemy_turn_delay` paces each foe's turn in game
+  (`_schedule_enemy_turn` is fed the departing combatant's id from
+  `turn_changed`, so foes act one after another in spawn order).
 - Player↔combatant sync: `resolver.move` commits logic first, then
   `combatant_moved` drives visuals — the player WALKS the validated
   path via `Player.start_combat_path` (per-step `_play_move` at
@@ -121,15 +189,17 @@ Turn-based combat lives in `Scripts/Combat/`:
   for pathless moves. Player HP
   exists only on the Combatant — there is no death/respawn; defeat
   just ends the encounter ("prototype mercy").
-- Floor switches force-end any active encounter and despawn the
-  enemy; the enemy is NOT saved or respawned (per-floor boot only).
+- Floor switches force-end any active encounter and despawn every
+  tracked enemy; enemies are NOT saved or respawned (per-floor boot
+  only).
 - Enemy room-visual sync: `_update_enemy_room_visuals` in
-  CombatManager._process sets `enemy.visible` from
-  `room_world.visuals.is_room_revealed(enemy.room)` AND applies
-  `room.deemphasis_material` via `enemy.set_room_deemphasis` — the
+  CombatManager._process loops `enemies` and sets `foe.visible` from
+  `room_world.visuals.is_room_revealed(foe.room)` AND applies
+  `room.deemphasis_material` via `foe.set_room_deemphasis` — the
   same ShaderMaterial instance the room uses (shared params →
-  emphasis tweens animate the enemy in lockstep), so the slime hides
-  with its room and dims in deemphasized neighbors like room
+  emphasis tweens animate each enemy in lockstep), so the slimes
+  hide
+  with their room and dim in deemphasized neighbors like room
   contents. Same concealment rule as remote avatars
   (MultiplayerManager._update_avatar_visibility). No room_world in
   bare test fixtures → sync skipped, visibility untouched.
@@ -146,7 +216,7 @@ Turn-based combat lives in `Scripts/Combat/`:
   `CombatActionResolver.use_ability` is the only validation path;
   self_damage applies before defeat checks so double-KO = DRAW.
   `CombatSession._advance_turn` calls `skillset.on_turn_completed`
-  for the departing combatant (Hope: +4 HP every 3 own turns,
+  for the departing combatant (Hope: +2 HP every 3 own turns,
   gated on is_main + alive). `CombatManager` seeds the player
   skillset at start_encounter and exposes player_use_ability /
   select_ability_mode / player_ability_ids; CombatUI renders an
@@ -166,7 +236,11 @@ Turn-based combat lives in `Scripts/Combat/`:
   user://smoke_combat_hotbar likewise),
   `DebugChatSmokeTest` (chat toggle, /setlevel, error paths,
   persistence — wipes user://smoke_debug_chat likewise),
-  `EnemyWanderSmokeTest` (wander gating, movement, combat pause).
+  `EnemyWanderSmokeTest` (wander gating, movement, combat pause,
+  multi-summon),
+  `MultiEnemyCombatSmokeTest` (two-foe encounter: per-foe
+  combatants/turns, click targeting, independent defeat, victory
+  only when all foes die).
 - DebugChat (Scripts/UI/DebugChat.gd, group `debug_chats`):
   Minecraft-style command line — Enter/Return opens a single-line
   input above the bottom-left corner, Escape or submit closes it.
@@ -692,6 +766,21 @@ bullets below.
   (`request_struct_spawn` -> `_handle_struct_spawn` -> broadcast ->
   `replica_apply_spawn`) instead of mutating locally. HUD shows the
   tool hint and `n/4` count.
+- Administration Mode: E inside Creation Mode swaps the blueprint for
+  the plain room view plus two battle-start tools — H marks ALLY
+  cells, E marks ENEMY cells (room-local, toggled per click; Q/F/Esc
+  returns to Creation Mode). Marks live on
+  `FloorRoomSpec.ally_cells`/`enemy_cells`, mutate through
+  `FloorManager.toggle_battle_cell`/`can_edit_battle_cell` (inside a
+  room footprint required; clients are server-authoritative like
+  other structural edits), and persist inside layout.json via
+  `spec_to_layout_entry`/`spec_from_layout_entry`. At encounter start
+  `CombatManager._apply_battle_start_cells` picks one random
+  standable marked cell per side — the player avatar `place_at`s the
+  ally cell and EACH enemy `place_at_world`s its own marked enemy
+  cell (pool order = spawn order; extras keep positions) before
+  combatants capture their start cells; empty/unusable marks keep
+  legacy positions.
 - Floor portals (Phase P1): `FloorPortal` resources on
   `Floor.portals` link one GLOBAL world cell to another floor —
   independent from `RoomConnection` (which stays intra-floor).

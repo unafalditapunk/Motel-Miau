@@ -33,6 +33,10 @@ var _last_follow_pos := Vector2.ZERO
 var _follow_pos_valid := false
 var _overview_zoom := false
 var _overview_was_active := false
+## Screen-shake magnitude (px), decays to zero in _process. Combat
+## impacts call add_shake(); offset is rewritten every frame so the
+## shake composes with follow/overview positioning untouched.
+var _shake := 0.0
 ## Deferred action run once the camera has glided onto the follow
 ## target while leaving room overview (see defer_until_recentered).
 var _recenter_action := Callable()
@@ -58,6 +62,11 @@ func _ready() -> void:
 	_apply_zoom_level()
 
 func _process(delta: float) -> void:
+	_shake = maxf(0.0, _shake - delta * 30.0)
+	if _shake > 0.05:
+		offset = Vector2(randf_range(-1.0, 1.0), randf_range(-1.0, 1.0)) * _shake
+	else:
+		offset = Vector2.ZERO
 	if _editor_active:
 		_editor_pan_step(delta)
 		return
@@ -220,6 +229,11 @@ func defer_until_recentered(action: Callable) -> bool:
 	return true
 
 ## True while a recenter-then-act sequence is in flight.
+## Kicks a decaying screen shake (combat impacts). Magnitude is in
+## screen pixels; ~4 reads as a hit, ~7 as a heavy one.
+func add_shake(amount: float) -> void:
+	_shake = maxf(_shake, amount)
+
 func is_recenter_pending() -> bool:
 	return _recenter_action.is_valid()
 

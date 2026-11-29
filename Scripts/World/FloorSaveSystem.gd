@@ -198,6 +198,8 @@ static func spec_to_layout_entry(spec: FloorRoomSpec) -> Dictionary:
 		"show_from_outside": spec.show_from_outside,
 		"show_outside": spec.show_outside,
 		"scatter_ground": spec.scatter_ground,
+		"ally_cells": _cell_array_to_arrays(spec.ally_cells),
+		"enemy_cells": _cell_array_to_arrays(spec.enemy_cells),
 	}
 	for color in spec.floor_colors:
 		entry["floor_colors"].append(color.to_html())

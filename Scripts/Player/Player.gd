@@ -898,6 +898,9 @@ const ACTION_ANIMATION_FOLDERS := {
 	"idle": "Idle",
 }
 const ACTION_FPS := 12.0
+## Hit-reaction clips play faster than attack swings — a flinch
+## should snap, not swing.
+const ATTACKED_FPS := 16.0
 const DEATH_FPS := 10.0
 ## Idle loop fps — slow breathe/bounce like the enemy pack.
 const IDLE_FPS := 8.0
@@ -974,7 +977,8 @@ func _ensure_action_animations(frames: SpriteFrames) -> void:
 			for texture in textures:
 				frames.add_frame(animation, texture)
 			frames.set_animation_loop(animation, false)
-			frames.set_animation_speed(animation, ACTION_FPS)
+			frames.set_animation_speed(animation,
+				ATTACKED_FPS if prefix == &"attacked" else ACTION_FPS)
 			var offset := _clip_ground_offset(_idle_texture_for(direction), textures)
 			if offset != 0.0:
 				_action_ground_offsets[animation] = offset

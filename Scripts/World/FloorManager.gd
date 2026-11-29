@@ -1555,6 +1555,111 @@ func replica_apply_spawn(floor_id: StringName, world_cell: Vector2i, place: bool
 	return ok
 
 # ------------------------------------------------------------------
+# Battle start cells (Administration Mode): per-room lists of
+# room-local cells where allies/enemies may begin a fight. Stored on
+# FloorRoomSpec.ally_cells/enemy_cells so they persist through
+# layout.json, floor_def.json, and world snapshots like every other
+# spec field. CombatManager picks one random standable cell per side
+# at encounter start; empty lists keep legacy start positions.
+# ------------------------------------------------------------------
+
+## Team keys accepted by the battle-cell APIs.
+const BATTLE_TEAM_ALLY := &"ally"
+const BATTLE_TEAM_ENEMY := &"enemy"
+
+## The spec's battle-cell lists as room-local cells:
+## {"allies": Array[Vector2i], "enemies": Array[Vector2i]}.
+static func spec_battle_cells(spec: FloorRoomSpec) -> Dictionary:
+	if spec == null:
+		return {"allies": [], "enemies": []}
+	return {"allies": spec.ally_cells.duplicate(),
+		"enemies": spec.enemy_cells.duplicate()}
+
+## Battle cells for one room id on the given floor (empty dicts when
+## the room or floor is unknown).
+func battle_cells_for_room(floor_def: Floor, room_id: Vector2i) -> Dictionary:
+	return spec_battle_cells(floor_def.find_room_spec(room_id)) \
+		if floor_def != null else {"allies": [], "enemies": []}
+
+## The room-local origin the spec's cells are relative to — the same
+## origin _create_room materializes (shaped specs use their footprint
+## bbox, matching the normalized global_origin).
+static func _spec_cell_origin(spec: FloorRoomSpec) -> Vector2i:
+	if spec == null:
+		return Vector2i.ZERO
+	if not spec.shape_sections.is_empty():
+		var footprint := spec.bounds()
+		if footprint.size != Vector2i.ZERO:
+			return footprint.position
+	return spec.global_origin
+
+## The mutable cell list for a team on a spec, or null for a bad team.
+static func _spec_battle_list(spec: FloorRoomSpec, team: StringName) -> Variant:
+	if spec == null:
+		return null
+	if team == BATTLE_TEAM_ALLY:
+		return spec.ally_cells
+	if team == BATTLE_TEAM_ENEMY:
+		return spec.enemy_cells
+	return null
+
+## Whether a global world cell may host a battle start mark for the
+## given team: it must sit inside a room footprint of the floor.
+## Toggles are always allowed inside a room — the same cell may hold
+## one ally AND one enemy mark (they're separate lists).
+func _can_edit_battle_cell(floor_def: Floor, world_cell: Vector2i,
+		team: StringName) -> Dictionary:
+	var refuse := func(reason: String) -> Dictionary:
+		return {"allowed": false, "reason": reason}
+	if floor_def == null:
+		return refuse.call("No floor.")
+	if _spec_battle_list_for_cell(floor_def, world_cell, team) == null:
+		return refuse.call("Battle cells must be inside a room.")
+	return {"allowed": true, "reason": ""}
+
+## Resolves the spec owning world_cell plus its mutable team list.
+## Returns null when the cell is outside every room footprint or the
+## team key is unknown. Internal helper for the can/toggle pair.
+func _spec_battle_list_for_cell(floor_def: Floor, world_cell: Vector2i,
+		team: StringName) -> Variant:
+	var spec := spawn_cell_room(floor_def, world_cell)
+	if spec == null:
+		return null
+	return _spec_battle_list(spec, team)
+
+## Active-floor verdict mirroring can_place_spawn_point.
+func can_edit_battle_cell(world_cell: Vector2i, team: StringName) -> Dictionary:
+	if structural_edits_readonly():
+		return {"allowed": false, "reason": "Multiplayer client: edits are server-authoritative."}
+	if active_floor == null:
+		return {"allowed": false, "reason": "No active floor."}
+	return _can_edit_battle_cell(active_floor, world_cell, team)
+
+## Toggles a battle start mark at a global world cell on the ACTIVE
+## floor: adds the room-local cell when absent, removes it when
+## present. Persists layout.json and marks the floor dirty.
+## Returns true when the cell was inside a room (either direction).
+func toggle_battle_cell(world_cell: Vector2i, team: StringName) -> bool:
+	if structural_edits_readonly():
+		_refuse_readonly("toggle_battle_cell")
+		return false
+	if active_floor == null:
+		push_error("FloorManager.toggle_battle_cell requires an active floor.")
+		return false
+	var cells: Variant = _spec_battle_list_for_cell(active_floor, world_cell, team)
+	if cells == null:
+		return false
+	var spec := spawn_cell_room(active_floor, world_cell)
+	var local := world_cell - _spec_cell_origin(spec)
+	if (cells as Array).has(local):
+		(cells as Array).erase(local)
+	else:
+		(cells as Array).append(local)
+	_persist_room_layout(active_floor)
+	mark_floor_dirty(active_floor.floor_id)
+	return true
+
+# ------------------------------------------------------------------
 # Floor portals (Phase P1): FloorPortal resources on Floor.portals —
 # global world cells that transition the player to another Floor.
 # Independent from RoomConnection (which stays intra-floor). Portals
@@ -1972,6 +2077,14 @@ static func _layout_vec2i(value: Variant) -> Vector2i:
 		return Vector2i(int(value[0]), int(value[1]))
 	return Vector2i.ZERO
 
+static func _layout_cell_array(value: Variant) -> Array[Vector2i]:
+	var cells: Array[Vector2i] = []
+	if value is Array:
+		for raw_cell in value:
+			if raw_cell is Array and (raw_cell as Array).size() == 2:
+				cells.append(_layout_vec2i(raw_cell))
+	return cells
+
 ## Parses one layout-entry Dictionary (the shape FloorSaveSystem.
 ## spec_to_layout_entry emits and layout.json stores) into a
 ## FloorRoomSpec, or null when the entry is unusable. Shared by the
@@ -1992,6 +2105,8 @@ static func spec_from_layout_entry(entry: Dictionary) -> FloorRoomSpec:
 	spec.show_from_outside = bool(entry.get("show_from_outside", true))
 	spec.show_outside = bool(entry.get("show_outside", true))
 	spec.scatter_ground = bool(entry.get("scatter_ground", false))
+	spec.ally_cells = _layout_cell_array(entry.get("ally_cells"))
+	spec.enemy_cells = _layout_cell_array(entry.get("enemy_cells"))
 	var sections: Array[Rect2i] = []
 	for raw in entry.get("sections", []):
 		if raw is Array and (raw as Array).size() == 4:

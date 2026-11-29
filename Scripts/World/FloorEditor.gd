@@ -14,15 +14,19 @@ extends Node2D
 ##
 ## Mode flow: E toggles Build Mode (BlockPlacementController); F enters
 ## Creation Mode from Build Mode and returns to it; Q (catalog) and
-## Escape also return to Build Mode. Leaving Build Mode exits Creation
-## Mode entirely. Player movement and object placement are blocked via
+## Escape also return to Build Mode. E inside Creation Mode enters
+## Administration Mode (battle start cells); Q/F/Esc there returns to
+## Creation Mode. Leaving Build Mode exits Creation Mode entirely.
+## Player movement and object placement are blocked via
 ## FloorEditor.any_active() checks in Player and
 ## BlockPlacementController.
 
 enum ViewMode { GRID, ROOMS }
 ## Editing tool: NONE = camera/navigation only, CREATE_ROOM = drag a
 ## rectangle on the global grid to define a new room's bounds.
-enum Tool { NONE, CREATE_ROOM, SPAWN, PORTAL }
+## BATTLE_ALLY/BATTLE_ENEMY are Administration-Mode-only tools that
+## mark room-local cells where allies/enemies may start a fight.
+enum Tool { NONE, CREATE_ROOM, SPAWN, PORTAL, BATTLE_ALLY, BATTLE_ENEMY }
 enum SelectionValidity { VALID, OVERLAP, ISOLATED, DISCONNECTED, INVALID }
 
 const GROUP := &"floor_editor"
@@ -169,6 +173,15 @@ static func any_active(tree: SceneTree) -> bool:
 var active := false
 var view_mode := ViewMode.GRID
 var tool := Tool.NONE
+## Administration Mode: a Creation-Mode sub-state entered with E.
+## Rooms stay visible (no blueprint) while H/E paint per-room battle
+## start cells onto FloorRoomSpec.ally_cells/enemy_cells. V toggles
+## the blueprint room-outline view inside admin mode. Leaving
+## returns to normal Creation Mode.
+var admin_active := false
+## Administration Mode blueprint view: hides room contents and draws
+## the creation grid + room bounds under the battle markers.
+var admin_blueprint := false
 ## Global world-cell under the cursor (valid only while active).
 var cursor_cell := Vector2i.ZERO
 var cursor_cell_valid := false
@@ -488,9 +501,11 @@ func _process(_delta: float) -> void:
 	# preview tracks the mouse without needing motion events.
 	if _dragging:
 		_drag_current = cursor_cell
-	# Blueprint hiding applies to GRID view only; ROOMS view keeps the
-	# normal room visuals for layout inspection.
-	if view_mode == ViewMode.GRID:
+	# Blueprint hiding applies to GRID view (and to admin mode's V
+	# blueprint toggle); ROOMS view and plain admin mode keep the
+	# normal room visuals.
+	if (view_mode == ViewMode.GRID and not admin_active) \
+			or (admin_active and admin_blueprint):
 		_hide_world_contents()
 	else:
 		_restore_world_contents()
@@ -535,6 +550,10 @@ func _handle_editor_key(keycode: Key) -> void:
 			_cancel_pending()
 			get_viewport().set_input_as_handled()
 		return
+	# Administration Mode owns the keyboard with its own small keyset.
+	if admin_active:
+		_handle_admin_key(keycode)
+		return
 	match keycode:
 		KEY_Q, KEY_F:
 			exit()
@@ -563,6 +582,11 @@ func _handle_editor_key(keycode: Key) -> void:
 			get_viewport().set_input_as_handled()
 		PORTAL_TOOL_KEY:
 			_toggle_portal_tool()
+			get_viewport().set_input_as_handled()
+		KEY_E:
+			# E enters Administration Mode from Creation Mode; inside
+			# it E is the enemy-cells tool (handled by _handle_admin_key).
+			_enter_admin_mode()
 			get_viewport().set_input_as_handled()
 		KEY_BACKSPACE:
 			# Undo the last committed section of the pending shape.
@@ -593,7 +617,7 @@ func _handle_editor_mouse(mouse_button: InputEventMouseButton) -> void:
 	if mouse_button.button_index != MOUSE_BUTTON_LEFT:
 		return
 	if _panel_is_open() or _room_panel_is_open() or _portal_panel_is_open() \
-			or view_mode != ViewMode.GRID:
+			or (view_mode != ViewMode.GRID and not admin_active):
 		return
 	if mouse_button.pressed:
 		_pressing = cursor_cell_valid
@@ -615,7 +639,12 @@ func _handle_editor_mouse(mouse_button: InputEventMouseButton) -> void:
 			else:
 				_finish_drag()
 		elif _press_cell == cursor_cell:
-			if tool == Tool.SPAWN:
+			if admin_active:
+				if tool == Tool.BATTLE_ALLY:
+					_handle_battle_cell_click(FloorManager.BATTLE_TEAM_ALLY)
+				elif tool == Tool.BATTLE_ENEMY:
+					_handle_battle_cell_click(FloorManager.BATTLE_TEAM_ENEMY)
+			elif tool == Tool.SPAWN:
 				_handle_spawn_click()
 			elif tool == Tool.PORTAL:
 				_handle_portal_click()
@@ -700,6 +729,7 @@ func exit() -> void:
 	if not active:
 		return
 	active = false
+	admin_active = false
 	tool = Tool.NONE
 	_dragging = false
 	_pressing = false
@@ -750,7 +780,7 @@ func _cycle_view() -> void:
 	_apply_view_visibility()
 
 func _apply_view_visibility() -> void:
-	visible = active and view_mode == ViewMode.GRID
+	visible = active and (view_mode == ViewMode.GRID or admin_active)
 	if _hud_layer != null:
 		_hud_layer.visible = active
 	# Creation Mode keeps the normal gameplay zoom ladder in both
@@ -815,6 +845,104 @@ func _toggle_portal_tool() -> void:
 	# Portal markers only draw in GRID view — switch like the others.
 	if view_mode != ViewMode.GRID:
 		_cycle_view()
+
+# ------------------------------------------------------------------
+# Administration Mode (E from Creation Mode)
+# ------------------------------------------------------------------
+## Entering Administration Mode keeps Creation Mode active but swaps
+## the blueprint for the plain room view plus two battle-start tools:
+## H marks ally cells, E marks enemy cells (room-local, persisted on
+## the FloorRoomSpec). Q/F/Esc return to normal Creation Mode.
+func _enter_admin_mode() -> void:
+	if admin_active:
+		return
+	admin_active = true
+	admin_blueprint = false
+	tool = Tool.NONE
+	_dragging = false
+	_pressing = false
+	_pending_sections.clear()
+	_close_panel()
+	_close_room_panel()
+	_close_portal_panel()
+	_apply_view_visibility()
+	_set_notice("Administration Mode — [H] ally cells  [E] enemy cells  [Q/F/Esc] back")
+
+func _exit_admin_mode() -> void:
+	if not admin_active:
+		return
+	admin_active = false
+	admin_blueprint = false
+	tool = Tool.NONE
+	_apply_view_visibility()
+
+func _handle_admin_key(keycode: Key) -> void:
+	match keycode:
+		KEY_H:
+			_set_admin_tool(Tool.BATTLE_ALLY)
+			get_viewport().set_input_as_handled()
+		KEY_E:
+			_set_admin_tool(Tool.BATTLE_ENEMY)
+			get_viewport().set_input_as_handled()
+		KEY_V:
+			# Blueprint toggle inside admin mode: room outlines + grid
+			# under the battle markers, like creation's GRID view.
+			admin_blueprint = not admin_blueprint
+			_apply_view_visibility()
+			get_viewport().set_input_as_handled()
+		RESET_VIEW_KEY:
+			_focus_overview()
+			get_viewport().set_input_as_handled()
+		KEY_Q, KEY_F, KEY_ESCAPE:
+			_exit_admin_mode()
+			get_viewport().set_input_as_handled()
+
+func _set_admin_tool(new_tool: Tool) -> void:
+	tool = Tool.NONE if tool == new_tool else new_tool
+
+## "place"/"remove" for the HUD line: whether the cursor cell already
+## carries a mark of the armed team (only meaningful inside a room).
+func _battle_cell_action(team: StringName) -> String:
+	var floor_manager := _floor_manager()
+	if floor_manager == null or floor_manager.active_floor == null \
+			or _room_world == null or not cursor_cell_valid:
+		return "place"
+	var room := _room_world.get_room_at_world_cell(cursor_cell)
+	if room == null:
+		return "place"
+	var spec := floor_manager.active_floor.find_room_spec(room.room_coordinates)
+	var cells := FloorManager.spec_battle_cells(spec)
+	var list: Array = cells["allies" if team == FloorManager.BATTLE_TEAM_ALLY else "enemies"]
+	return "remove" if list.has(room.local_cell_coordinates(cursor_cell)) else "place"
+
+## LMB press+release on the same cell while a battle tool is active:
+## toggles the room-local mark on the room's FloorRoomSpec through
+## FloorManager (validation + layout.json persistence live there).
+func _handle_battle_cell_click(team: StringName) -> void:
+	var floor_manager := _floor_manager()
+	if floor_manager == null or floor_manager.active_floor == null:
+		_set_notice("No active floor — battle cells require one.")
+		return
+	if _structural_readonly():
+		_set_notice("Battle cell edits are sent to the server for approval.")
+		return
+	if _room_world == null:
+		return
+	var room := _room_world.get_room_at_world_cell(cursor_cell)
+	if room == null:
+		_set_notice("Battle cells must be placed inside a room.")
+		return
+	if floor_manager.toggle_battle_cell(cursor_cell, team):
+		var spec := floor_manager.active_floor.find_room_spec(room.room_coordinates)
+		var cells := FloorManager.spec_battle_cells(spec)
+		var list: Array = cells["allies"] if team == FloorManager.BATTLE_TEAM_ALLY \
+			else cells["enemies"]
+		_set_notice("%s cell %s at (%d, %d)." % [
+			"Ally" if team == FloorManager.BATTLE_TEAM_ALLY else "Enemy",
+			"placed" if list.has(room.local_cell_coordinates(cursor_cell)) else "removed",
+			cursor_cell.x, cursor_cell.y])
+	else:
+		_set_notice("Battle cell refused — see console for the reason.")
 
 ## LMB press+release on the same cell while the portal tool is active:
 ## opens the portal panel for that cell — edit mode when a portal
@@ -1577,35 +1705,45 @@ func _focus_overview() -> void:
 func _update_hud() -> void:
 	if _hud_label == null:
 		return
-	var lines: Array[String] = [
-		"CREATION MODE  [V] %s view  [Q/F/Esc] build  [B] overview  [MMB-drag/WASD] pan" % (
-			"grid" if view_mode == ViewMode.GRID else "rooms"),
-	]
-	if tool == Tool.CREATE_ROOM:
-		lines.append("[C] select tool  LMB drag: add section  [X] confirm  [Bksp] undo  RMB/Esc: cancel")
-		var rect := _selection_rect()
-		if rect.has_area():
-			var section_count := _pending_sections.size() + (1 if _dragging else 0)
-			lines.append("Shape: %d section(s), bounds %dx%d at (%d, %d)" % [
-				section_count, rect.size.x, rect.size.y, rect.position.x, rect.position.y])
-			if not _dragging and not _panel_is_open():
-				lines.append("Press [X] to place it, RMB/Esc to cancel")
-	elif tool == Tool.SPAWN:
-		var spawns := _active_spawn_cells()
-		lines.append("[G] spawn tool  LMB: %s spawn  (%d/%d placed)" % [
-			"remove" if spawns.has(cursor_cell) else "place",
-			spawns.size(), Floor.MAX_SPAWN_POINTS])
-	elif tool == Tool.PORTAL:
-		var floor_manager := _floor_manager()
-		var hovered: FloorPortal = null
-		if floor_manager != null and floor_manager.active_floor != null:
-			hovered = floor_manager.portal_at(cursor_cell)
-		lines.append("[H] portal tool  LMB: %s" % (
-			"edit portal" if hovered != null else "place portal"))
-		if hovered != null:
-			lines.append("Portal → " + _portal_dest_label(hovered.destination_floor_id))
+	var lines: Array[String] = []
+	if admin_active:
+		lines.append("ADMINISTRATION MODE  [V] %s view  [H] ally cells  [E] enemy cells  [B] overview  [Q/F/Esc] creation" % (
+			"blueprint" if admin_blueprint else "rooms"))
+		if tool == Tool.BATTLE_ALLY:
+			lines.append("[H] ally tool  LMB: %s ally start cell" % _battle_cell_action(FloorManager.BATTLE_TEAM_ALLY))
+		elif tool == Tool.BATTLE_ENEMY:
+			lines.append("[E] enemy tool  LMB: %s enemy start cell" % _battle_cell_action(FloorManager.BATTLE_TEAM_ENEMY))
+		else:
+			lines.append("[H] ally start cells  [E] enemy start cells — battles pick a random marked cell per side")
 	else:
-		lines.append("[C] create room tool  [G] spawn point tool  [H] floor portal tool")
+		lines.append("CREATION MODE  [V] %s view  [E] administration  [Q/F/Esc] build  [B] overview  [MMB-drag/WASD] pan" % (
+			"grid" if view_mode == ViewMode.GRID else "rooms"))
+	if not admin_active:
+		if tool == Tool.CREATE_ROOM:
+			lines.append("[C] select tool  LMB drag: add section  [X] confirm  [Bksp] undo  RMB/Esc: cancel")
+			var rect := _selection_rect()
+			if rect.has_area():
+				var section_count := _pending_sections.size() + (1 if _dragging else 0)
+				lines.append("Shape: %d section(s), bounds %dx%d at (%d, %d)" % [
+					section_count, rect.size.x, rect.size.y, rect.position.x, rect.position.y])
+				if not _dragging and not _panel_is_open():
+					lines.append("Press [X] to place it, RMB/Esc to cancel")
+		elif tool == Tool.SPAWN:
+			var spawns := _active_spawn_cells()
+			lines.append("[G] spawn tool  LMB: %s spawn  (%d/%d placed)" % [
+				"remove" if spawns.has(cursor_cell) else "place",
+				spawns.size(), Floor.MAX_SPAWN_POINTS])
+		elif tool == Tool.PORTAL:
+			var floor_manager := _floor_manager()
+			var hovered: FloorPortal = null
+			if floor_manager != null and floor_manager.active_floor != null:
+				hovered = floor_manager.portal_at(cursor_cell)
+			lines.append("[H] portal tool  LMB: %s" % (
+				"edit portal" if hovered != null else "place portal"))
+			if hovered != null:
+				lines.append("Portal → " + _portal_dest_label(hovered.destination_floor_id))
+		else:
+			lines.append("[C] create room tool  [G] spawn point tool  [H] floor portal tool  [E] administration")
 	if _structural_readonly():
 		lines.append("MULTIPLAYER — edits are server-authoritative")
 		if _struct_pending > 0:
@@ -1624,6 +1762,15 @@ func _update_hud() -> void:
 
 func _draw() -> void:
 	if _grid == null or _room_world == null:
+		return
+	if admin_active:
+		if admin_blueprint:
+			var admin_range := _visible_cell_range()
+			if admin_range.size.x > 0 and admin_range.size.y > 0:
+				_draw_grid_lines(admin_range)
+				_draw_room_bounds()
+		_draw_battle_cells()
+		_draw_cursor_cell()
 		return
 	var cell_range := _visible_cell_range()
 	if cell_range.size.x <= 0 or cell_range.size.y <= 0:
@@ -2068,6 +2215,63 @@ func _portal_dest_label(floor_id: StringName) -> String:
 				else String(dest.floor_id)
 			return "%s [%s]" % [label, dest.floor_id]
 	return String(floor_id)
+
+## Battle start cells (Administration Mode): every marked cell on the
+## active floor draws a colored diamond at its world position — blue
+## "A" for allies, red "E" for enemies. While a battle tool is armed
+## the cursor cell gets a ghost preview: green = click would place,
+## dimmed = click would remove, red = outside every room.
+func _draw_battle_cells() -> void:
+	var floor_manager := _floor_manager()
+	if floor_manager == null or floor_manager.active_floor == null:
+		return
+	var font := ThemeDB.fallback_font
+	for room in _room_world.get_rooms():
+		if room == null or not is_instance_valid(room):
+			continue
+		var cells := floor_manager.battle_cells_for_room(
+			floor_manager.active_floor, room.room_coordinates)
+		for local in cells.get("allies", []):
+			_draw_battle_marker(room.world_cell_coordinates(local),
+				Color(0.4, 0.6, 1.0, 0.9), "A", font)
+		for local in cells.get("enemies", []):
+			_draw_battle_marker(room.world_cell_coordinates(local),
+				Color(1.0, 0.4, 0.35, 0.9), "E", font)
+	if (tool != Tool.BATTLE_ALLY and tool != Tool.BATTLE_ENEMY) \
+			or not cursor_cell_valid:
+		return
+	var ghost_center := _grid.grid_to_screen_position(Vector2(cursor_cell), 0.0)
+	var team := FloorManager.BATTLE_TEAM_ALLY if tool == Tool.BATTLE_ALLY \
+		else FloorManager.BATTLE_TEAM_ENEMY
+	var room := _room_world.get_room_at_world_cell(cursor_cell)
+	var fill := Color(0.4, 0.6, 1.0, 0.45) if team == FloorManager.BATTLE_TEAM_ALLY \
+		else Color(1.0, 0.4, 0.35, 0.45)
+	if room == null:
+		fill = Color(1.0, 0.45, 0.4, 0.5)
+	else:
+		var spec := floor_manager.active_floor.find_room_spec(room.room_coordinates)
+		var marked: Array = FloorManager.spec_battle_cells(spec)[
+			"allies" if team == FloorManager.BATTLE_TEAM_ALLY else "enemies"]
+		if marked.has(room.local_cell_coordinates(cursor_cell)):
+			fill.a = 0.25  # already marked — the click removes it
+	_draw_battle_diamond(ghost_center, fill)
+
+func _draw_battle_marker(world_cell: Vector2i, fill: Color, letter: String,
+		font: Font) -> void:
+	var center := _grid.grid_to_screen_position(Vector2(world_cell), 0.0)
+	_draw_battle_diamond(center, fill)
+	if font != null:
+		draw_string(font, center + Vector2(-3.0, 4.0), letter,
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1, 1, 1, fill.a))
+
+func _draw_battle_diamond(center: Vector2, fill: Color) -> void:
+	var r := 9.0
+	var points := PackedVector2Array([
+		center + Vector2(0.0, -r), center + Vector2(r, 0.0),
+		center + Vector2(0.0, r), center + Vector2(-r, 0.0)])
+	draw_colored_polygon(points, fill)
+	draw_polyline(points + PackedVector2Array([points[0]]),
+		Color(1.0, 1.0, 1.0, fill.a * 0.8), 1.5)
 
 ## Pending shape preview: the union draws iso room tiles in the
 ## palette matching its validity — green valid, orange blocked

@@ -14,7 +14,7 @@ extends RefCounted
 ## Mutant Cursed — the only discipline that exists, but the check is
 ## real so future disciplines gate their own passives the same way.
 
-const HOPE_HEAL := 4
+const HOPE_HEAL := 2
 const HOPE_EVERY_TURNS := 3
 const DROWSINESS_BONUS := 2
 

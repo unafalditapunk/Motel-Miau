@@ -78,7 +78,7 @@ const ABILITIES := {
 		"ends_turn": false,
 		"max_uses": 0,
 		"unlock_level": 4,
-		"description": "After every 3 of your turns, recover 4 HP.",
+		"description": "After every 3 of your turns, recover 2 HP.",
 	},
 	&"little_sacrifice": {
 		"discipline": MUTANT_CURSED,

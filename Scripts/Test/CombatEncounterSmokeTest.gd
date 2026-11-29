@@ -101,6 +101,8 @@ func _process(_delta: float) -> bool:
 func _run_phase0() -> void:
 	_test_enemy_spawn_and_prompt()
 	_test_encounter_start()
+	_test_hover_move_feedback()
+	_test_space_end_turn()
 	_test_combat_move_starts_animation()
 
 func _run_phase1() -> void:
@@ -163,6 +165,71 @@ func _test_encounter_start() -> void:
 	_expect(_manager.ui.is_combat_visible(), "combat UI should be visible")
 	_expect(CombatManager.any_active(self), "any_active should report combat")
 	_expect(_player._world_ui_blocked(), "exploration input should be locked")
+
+# ------------------------------------------------------------------
+# Hover-driven movement feedback
+# ------------------------------------------------------------------
+
+## warp_mouse is a no-op under --headless, so the test injects the
+## hovered world cell straight into the hover updater.
+func _hover_world_cell(world_cell: Vector2i) -> void:
+	_manager._update_move_hover_at(world_cell)
+
+func _test_hover_move_feedback() -> void:
+	var session := _manager.session
+	var pc := _manager.player_combatant()
+	if session == null or pc == null:
+		_expect(false, "no session for hover test")
+		return
+	# Hovering the avatar (player turn): reachable markers appear.
+	_hover_world_cell(pc.cell)
+	_expect(not _manager.highlights.markers.is_empty(),
+		"avatar hover should reveal reachable cell markers")
+	# Hovering a reachable neighbor on the player's turn: path preview.
+	var dest := _w(Vector2i(2, 4))
+	var reachable := _manager.reachable_for_player()
+	if reachable.has(dest):
+		_hover_world_cell(dest)
+		_expect(not _manager.highlights.preview.is_empty(),
+			"reachable hover should draw the walk path")
+	else:
+		_expect(false, "adjacent cell should be reachable")
+	# Hovering an unreachable cell: no path preview.
+	_hover_world_cell(_w(Vector2i(0, 0)))
+	_expect(_manager.highlights.preview.is_empty(),
+		"unreachable hover should show no path")
+	# Enemy turn: avatar hover still shows markers, but no path ever.
+	_manager.player_end_turn()
+	if session.is_turn(CombatManager.ENEMY_ID):
+		_hover_world_cell(pc.cell)
+		_expect(not _manager.highlights.markers.is_empty(),
+			"avatar hover should reveal markers on the enemy turn too")
+		_hover_world_cell(dest)
+		_expect(_manager.highlights.preview.is_empty(),
+			"no path preview off the player's turn")
+	# Restore: run the enemy turn so the move test resumes on the
+	# player's turn with fresh move/act.
+	if session.is_turn(CombatManager.ENEMY_ID):
+		_manager.enemy_take_turn()
+
+## Space passes the turn through the same path as the End Turn
+## button (CombatUI._handle_hotbar_key -> player_end_turn).
+func _test_space_end_turn() -> void:
+	var session := _manager.session
+	if session == null or not _manager.player_turn_active():
+		_expect(false, "no player turn for space test")
+		return
+	var key := InputEventKey.new()
+	key.keycode = KEY_SPACE
+	key.physical_keycode = KEY_SPACE
+	key.pressed = true
+	_manager.ui._unhandled_input(key)
+	_expect(session.is_turn(CombatManager.ENEMY_ID),
+		"Space should pass the turn to the enemy")
+	# Restore the player's turn (fresh move/act) for the move test.
+	if session.is_turn(CombatManager.ENEMY_ID):
+		_manager.enemy_take_turn()
+	_expect(_manager.player_turn_active(), "player turn not restored")
 
 # ------------------------------------------------------------------
 # Combat movement (player)

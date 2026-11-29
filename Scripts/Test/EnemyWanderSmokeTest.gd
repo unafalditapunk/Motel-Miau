@@ -270,7 +270,14 @@ func _test_summon_command() -> void:
 		"summoned enemy should ambiently wander")
 	_expect(_chat._history.text.contains("summoned"),
 		"history should confirm the summon, got '%s'" % _chat._history.text)
-	# A second summon is refused while a live enemy exists.
+	# A second summon is allowed now that encounters support multiple
+	# enemies — it must land on a DIFFERENT standable cell.
 	_chat._on_text_submitted("/summon slime")
-	_expect(_chat._history.text.contains("already here"),
-		"second summon should be refused, got '%s'" % _chat._history.text)
+	_expect(_chat._history.text.contains("summoned"),
+		"second summon should succeed, got '%s'" % _chat._history.text)
+	_expect(_manager.enemies.size() == 2,
+		"expected two live enemies, got %d" % _manager.enemies.size())
+	var second := _manager.enemies[1] if _manager.enemies.size() > 1 else null
+	if second != null:
+		_expect(second.world_cell != enemy.world_cell,
+			"second slime must not stack on the first")

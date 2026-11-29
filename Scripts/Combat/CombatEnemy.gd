@@ -33,6 +33,9 @@ const STEP_SECONDS := 0.12
 ## cycle spanning several cells.
 const WALK_FPS := 16.0
 const ACTION_FPS := 12.0
+## Hit reactions play faster than attack swings — a flinch should
+## snap, not swing. Mirrors Player.ATTACKED_FPS.
+const ATTACKED_FPS := 16.0
 const DEATH_FPS := 10.0
 ## Idle loop fps — slow bounce; the slime pack ships 8 frames.
 const IDLE_FPS := 8.0
@@ -70,6 +73,10 @@ enum VisualMode { IDLE, WALK, ACTION, DEATH }
 var world_cell := Vector2i.ZERO
 var elevation := 0.0
 var height_units := 2.0
+## CombatSession combatant id assigned at encounter start
+## (&"enemy" for the first foe, &"enemy_2"... for the rest). Empty
+## outside combat — lets CombatManager map session ids back to nodes.
+var combatant_id: StringName = &""
 var grid: IsometricGrid
 var block_layer: BlockLayer
 var room: Room
@@ -159,7 +166,8 @@ func _build_frames() -> SpriteFrames:
 			if not textures.is_empty():
 				# One-shot clips: animation_finished drives the return
 				# to idle (and death's deferred start after a hit).
-				_add_clip(frames, "%s_%s" % [prefix, dir_name], textures, false, ACTION_FPS)
+				_add_clip(frames, "%s_%s" % [prefix, dir_name], textures, false,
+					ATTACKED_FPS if prefix == "attacked" else ACTION_FPS)
 	for direction in DIR_NAMES:
 		var dir_name: String = DIR_NAMES[direction]
 		var textures := _clip_frames("%s/animations/Walking/%s" % [_root, dir_name])

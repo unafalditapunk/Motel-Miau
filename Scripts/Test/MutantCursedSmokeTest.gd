@@ -369,16 +369,16 @@ func _test_hope() -> void:
 	# Give the hero headroom: default fixture HP equals max_hp.
 	a.max_hp = 20
 	a.hp = 5
-	# Three completed owner turns -> +4 HP.
+	# Three completed owner turns -> +2 HP.
 	for i in 3:
 		s.end_turn()
 		s.end_turn()
-	_expect(a.hp == 9, "hope should heal 4 after 3 turns, got %d" % a.hp)
+	_expect(a.hp == 7, "hope should heal 2 after 3 turns, got %d" % a.hp)
 	# Counter keeps ticking: turns 4-6 heal again.
 	for i in 3:
 		s.end_turn()
 		s.end_turn()
-	_expect(a.hp == 13, "hope should heal again on the next cycle, got %d" % a.hp)
+	_expect(a.hp == 9, "hope should heal again on the next cycle, got %d" % a.hp)
 	# Clamps at max_hp.
 	a.hp = 19
 	for i in 3:
