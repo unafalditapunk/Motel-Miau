@@ -68,6 +68,13 @@ func _mouse(button: MouseButton, pressed: bool) -> InputEventMouseButton:
 	event.pressed = pressed
 	return event
 
+## Moves the cursor override onto a cell without clicking — the
+## editor's _process picks it up as cursor_cell/cursor_cell_valid.
+func _hover_cell(cell: Vector2i) -> void:
+	_editor.cursor_override = cell
+	_editor.cursor_override_valid = true
+	_editor._process(0.0)
+
 ## Simulates an LMB click (press+release on the same cell) through the
 ## cursor override — headless has no real mouse position.
 func _click_cell(cell: Vector2i) -> void:
@@ -183,17 +190,104 @@ func _run_checks() -> void:
 				"layout.json missing enemy cell: %s" % str(enemies))
 	_expect(found, "player room spec missing from layout.json")
 
+	# --- Enemy catalogue (R) + hostile room flag ---
+	# R opens the catalogue for the room under the cursor; the room
+	# panel's admin rows appear on click and drive spec.hostile.
+	_hover_cell(world_cell)
+	_editor._unhandled_input(_key(KEY_R))
+	_expect(_editor._enemy_panel_is_open(), "R did not open the enemy catalogue")
+	var slime_spin: SpinBox = _editor._enemy_spins.get(EnemyCatalog.SLIME)
+	_expect(slime_spin != null, "no slime row in the enemy catalogue")
+	if slime_spin != null:
+		slime_spin.value = 2
+	_editor._on_enemy_panel_apply()
+	_expect(spec.enemy_spawns.any(func(e): return e is Dictionary \
+			and str((e as Dictionary).get("enemy", "")) == "slime" \
+			and int((e as Dictionary).get("count", 0)) == 2),
+		"enemy_spawns not saved on spec: %s" % str(spec.enemy_spawns))
+	_editor._close_enemy_panel()
+	# Disarm the enemy-cell tool so the next click inspects the room
+	# instead of toggling a battle mark.
+	_editor._unhandled_input(_key(KEY_E))
+	_expect(_editor.tool == FloorEditor.Tool.NONE, "enemy tool did not disarm")
+	# Click the room -> inspector opens with the admin-only rows.
+	_click_cell(world_cell)
+	_expect(_editor._room_panel_is_open(), "room panel did not open")
+	_expect(_editor._room_panel_hostile.visible,
+		"hostile row hidden while admin mode is active")
+	_editor._room_panel_hostile.button_pressed = true
+	_expect(spec.hostile, "hostile flag not set on spec")
+	_editor._close_room_panel()
+	# Persistence round-trip: layout.json carries both new fields.
+	layout = FloorSaveSystem.load_layout(_floor_manager.active_floor.floor_id)
+	found = false
+	for entry in layout.get("rooms", []):
+		if entry is Dictionary \
+				and FloorManager._layout_vec2i(entry.get("room_id")) == room.room_coordinates:
+			found = true
+			_expect(bool(entry.get("hostile", false)),
+				"layout.json missing hostile flag")
+			var spawns: Array = entry.get("enemy_spawns", [])
+			_expect(spawns.any(func(e): return e is Dictionary \
+					and str((e as Dictionary).get("enemy", "")) == "slime" \
+					and int((e as Dictionary).get("count", 0)) == 2),
+				"layout.json missing enemy_spawns: %s" % str(spawns))
+	_expect(found, "player room spec missing from layout.json (hostile pass)")
+
 	# --- V toggles the blueprint view inside admin mode ---
 	_editor._unhandled_input(_key(KEY_V))
 	_expect(_editor.admin_blueprint, "V did not enable blueprint view")
 	_editor._unhandled_input(_key(KEY_V))
 	_expect(not _editor.admin_blueprint, "V did not restore room view")
 
-	# --- Q returns to normal Creation Mode ---
+	# --- Spawn director (editor still active: spawning proceeds, the
+	# hostile check stays modal-blocked until creation mode exits) ---
+	var combat := _world.combat_manager
+	_expect(combat != null, "combat manager missing")
+	if combat == null:
+		return
+	# Cap = current live slimes + 2 so the wave math is deterministic
+	# regardless of the prototype slime already wandering the room.
+	var slime_base := combat._alive_count_in_room(room, EnemyCatalog.SLIME)
+	_floor_manager.set_room_enemy_spawns(room.room_coordinates, [
+		{"enemy": "slime", "count": slime_base + 2},
+		{"enemy": "crawler", "count": 1}])
+	for i in 3:
+		combat._update_enemy_spawns(CombatManager.SPAWN_INTERVAL + 0.1)
+	_expect(combat._alive_count_in_room(room, EnemyCatalog.SLIME) == slime_base + 2,
+		"slime cap not reached: %d" % combat._alive_count_in_room(room, EnemyCatalog.SLIME))
+	_expect(combat._alive_count_in_room(room, EnemyCatalog.CRAWLER) == 1,
+		"crawler did not spawn")
+	var crawler: CombatEnemy = null
+	for foe in combat.enemies:
+		if is_instance_valid(foe) and foe.enemy_id == EnemyCatalog.CRAWLER:
+			crawler = foe
+	_expect(crawler != null and crawler.display_name == "Crawler" \
+			and crawler.max_hp == EnemyCatalog.hp(EnemyCatalog.CRAWLER),
+		"crawler fields wrong: %s" % str(crawler))
+
+	# --- Q returns to normal Creation Mode, then exits it entirely ---
 	_editor._unhandled_input(_key(KEY_Q))
 	_expect(not _editor.admin_active, "Q did not leave administration mode")
 	_expect(_editor.active, "Q exited creation mode entirely")
 	_expect(_editor.tool == FloorEditor.Tool.NONE, "tool survived admin exit")
+	_editor._unhandled_input(_key(KEY_Q))
+	_expect(not _editor.active, "Q did not exit creation mode")
+	# Build Mode (construction_mode) is still ON here — hostile rooms
+	# must aggro anyway; only real modals block the auto-start.
+	_expect(_controller.construction_mode,
+		"construction mode unexpectedly off")
+	# Hostile spec + live foes + player inside -> auto encounter, no E.
+	combat._update_hostile_trigger()
+	_expect(combat.session != null \
+			and combat.session.state == CombatSession.State.ACTIVE,
+		"hostile room did not auto-start combat")
+	# The battle closes Build Mode; CombatManager.any_active is the
+	# lock every mode/panel checks to refuse entry during the fight.
+	_expect(not _controller.construction_mode,
+		"battle did not close build mode")
+	_expect(CombatManager.any_active(self),
+		"any_active lock missing during combat")
 
 func _report() -> void:
 	if _failures.is_empty():

@@ -1659,6 +1659,52 @@ func toggle_battle_cell(world_cell: Vector2i, team: StringName) -> bool:
 	mark_floor_dirty(active_floor.floor_id)
 	return true
 
+## Sets the hostile flag on a room's spec (Administration Mode room
+## panel). Hostile rooms auto-start an encounter when the player
+## enters with live enemies inside. Persists layout.json.
+func set_room_hostile(room_id: Vector2i, hostile: bool) -> bool:
+	if structural_edits_readonly():
+		_refuse_readonly("set_room_hostile")
+		return false
+	if active_floor == null:
+		push_error("FloorManager.set_room_hostile requires an active floor.")
+		return false
+	var spec := active_floor.find_room_spec(room_id)
+	if spec == null:
+		return false
+	spec.hostile = hostile
+	_persist_room_layout(active_floor)
+	mark_floor_dirty(active_floor.floor_id)
+	return true
+
+## Replaces a room's enemy spawn table (Administration Mode catalogue).
+## spawns is an Array of {"enemy": <EnemyCatalog id>, "count": int} —
+## count is the max CONCURRENT alive of that type in the room.
+## Unknown ids and non-positive counts are filtered out. Persists
+## layout.json.
+func set_room_enemy_spawns(room_id: Vector2i, spawns: Array) -> bool:
+	if structural_edits_readonly():
+		_refuse_readonly("set_room_enemy_spawns")
+		return false
+	if active_floor == null:
+		push_error("FloorManager.set_room_enemy_spawns requires an active floor.")
+		return false
+	var spec := active_floor.find_room_spec(room_id)
+	if spec == null:
+		return false
+	var cleaned: Array[Dictionary] = []
+	for raw in spawns:
+		if not (raw is Dictionary):
+			continue
+		var enemy_id := StringName(str((raw as Dictionary).get("enemy", "")))
+		var count := int((raw as Dictionary).get("count", 0))
+		if EnemyCatalog.has(enemy_id) and count > 0:
+			cleaned.append({"enemy": String(enemy_id), "count": count})
+	spec.enemy_spawns = cleaned
+	_persist_room_layout(active_floor)
+	mark_floor_dirty(active_floor.floor_id)
+	return true
+
 # ------------------------------------------------------------------
 # Floor portals (Phase P1): FloorPortal resources on Floor.portals —
 # global world cells that transition the player to another Floor.
@@ -2107,6 +2153,19 @@ static func spec_from_layout_entry(entry: Dictionary) -> FloorRoomSpec:
 	spec.scatter_ground = bool(entry.get("scatter_ground", false))
 	spec.ally_cells = _layout_cell_array(entry.get("ally_cells"))
 	spec.enemy_cells = _layout_cell_array(entry.get("enemy_cells"))
+	# Hostile flag + enemy spawn table (Administration Mode). Missing
+	# keys (older layout.json) default to peaceful/empty; malformed or
+	# unknown-enemy entries are dropped rather than failing the spec.
+	spec.hostile = bool(entry.get("hostile", false))
+	var spawns: Array[Dictionary] = []
+	for raw in entry.get("enemy_spawns", []):
+		if not (raw is Dictionary):
+			continue
+		var enemy_id := StringName(str((raw as Dictionary).get("enemy", "")))
+		var count := int((raw as Dictionary).get("count", 0))
+		if EnemyCatalog.has(enemy_id) and count > 0:
+			spawns.append({"enemy": String(enemy_id), "count": count})
+	spec.enemy_spawns = spawns
 	var sections: Array[Rect2i] = []
 	for raw in entry.get("sections", []):
 		if raw is Array and (raw as Array).size() == 4:

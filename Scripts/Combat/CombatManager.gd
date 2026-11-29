@@ -18,7 +18,6 @@ const ENEMY_ID := &"enemy"
 const PLAYER_TEAM := &"players"
 const ENEMY_TEAM := &"enemies"
 const PLAYER_HP := 20
-const ENEMY_HP := 8
 const MOVE_BUDGET := 4
 ## Seconds the player has per turn before the turn auto-ends.
 ## Displayed by the hourglass UI; -1 = no active countdown.
@@ -51,6 +50,15 @@ const WANDER_MAX_STEP := 1.0
 ## Ambient hops slide slower than combat steps (0.12s/cell) so the
 ## enemy reads as idling around the room instead of rushing.
 const WANDER_STEP_SECONDS := 0.22
+## Administration Mode spawn director: every SPAWN_INTERVAL seconds
+## each FloorRoomSpec.enemy_spawns entry tops up to its concurrent
+## cap inside its room (one spawn per under-filled entry per wave).
+## Single-player only; paused while an encounter is live.
+const SPAWN_INTERVAL := 20.0
+var _spawn_countdown := SPAWN_INTERVAL
+## Player's room on the previous frame — hostile-room auto-start
+## fires on the transition into a hostile spec.
+var _last_player_room: Room = null
 
 var player: Player
 ## Every spawned enemy node, in spawn order. `enemy` below stays as
@@ -194,6 +202,8 @@ func _process(delta: float) -> void:
 	_update_prompt()
 	_update_move_hover()
 	_update_wander(delta)
+	_update_enemy_spawns(delta)
+	_update_hostile_trigger()
 	_update_enemy_room_visuals()
 	_tick_turn_timer(delta)
 	var busy := player_visual_busy()
@@ -305,27 +315,51 @@ func _nearest_enemy_in_room() -> CombatEnemy:
 			best = foe
 	return best
 
-func _can_interact() -> bool:
-	var foe := _nearest_enemy_in_room()
-	if foe == null:
-		return false
+## Base encounter guards shared by E-interact and hostile-room
+## auto-start: no live session, a bound player with a room, and no
+## multiplayer/modal blocker. Says nothing about foes or range.
+func _encounter_ready() -> bool:
 	if session != null:
 		return false
 	if player == null or not is_instance_valid(player) or player.room == null:
 		return false
-	if player._is_moving:
+	return _mp_allows_combat() and not _modal_open()
+
+## Hostile auto-start guards: identical to _encounter_ready except
+## Build Mode doesn't block — walking into a hostile room mid-build
+## still aggros. Once combat starts, any_active locks the placement
+## controller anyway, so building input can't fight the fight.
+func _hostile_encounter_ready() -> bool:
+	if session != null:
 		return false
-	if not _mp_allows_combat() or _modal_open():
+	if player == null or not is_instance_valid(player) or player.room == null:
+		return false
+	return _mp_allows_combat() and not _blocking_modal()
+
+func _can_interact() -> bool:
+	var foe := _nearest_enemy_in_room()
+	if foe == null:
+		return false
+	if not _encounter_ready():
+		return false
+	if player._is_moving:
 		return false
 	return CombatGrid.get_distance(_player_world_cell(), foe.world_cell) <= INTERACT_RANGE
 
-func _modal_open() -> bool:
+## Real modal blockers: panels, chat, editors, overlays. Build Mode
+## (BlockPlacementController.construction_mode) is NOT one — it's a
+## tool toggle the player can walk around in, so hostile-room
+## auto-start ignores it (see _hostile_encounter_ready).
+func _blocking_modal() -> bool:
 	var tree := get_tree()
-	if FloorPanel.any_open(tree) or AvatarPanel.any_open(tree) \
+	return FloorPanel.any_open(tree) or AvatarPanel.any_open(tree) \
 			or DisciplinePanel.any_open(tree) or DebugChat.any_open(tree) \
-			or FloorEditor.any_active(tree) or TransitionOverlay.any_active(tree):
+			or FloorEditor.any_active(tree) or TransitionOverlay.any_active(tree)
+
+func _modal_open() -> bool:
+	if _blocking_modal():
 		return true
-	var controller := tree.get_first_node_in_group(&"block_placement_controller") as BlockPlacementController
+	var controller := get_tree().get_first_node_in_group(&"block_placement_controller") as BlockPlacementController
 	return controller != null and controller.construction_mode
 
 func _mp_allows_combat() -> bool:
@@ -343,7 +377,22 @@ func try_interact() -> bool:
 func start_encounter() -> bool:
 	if not _can_interact():
 		return false
-	var room := player.room
+	return _begin_encounter(player.room)
+
+## Hostile-room auto-start: identical guards to start_encounter minus
+## the foe-proximity check — the fight begins wherever the player
+## stepped into a hostile room. Returns false (no side effects) while
+## a session is live, in multiplayer, in a modal, or mid player move.
+func start_hostile_encounter() -> bool:
+	if player == null or not is_instance_valid(player):
+		return false
+	if not _hostile_encounter_ready() or player._is_moving:
+		return false
+	return _begin_encounter(player.room)
+
+## Shared encounter setup: pulls every live enemy in the player's
+## room into a new CombatSession. Callers own the gating.
+func _begin_encounter(room: Room) -> bool:
 	if room == null or player.block_layer == null or room.grid == null:
 		return false
 
@@ -383,7 +432,7 @@ func start_encounter() -> bool:
 			else StringName("enemy_%d" % (i + 1))
 		foe.combatant_id = foe_id
 		var foe_combatant := Combatant.new(foe_id, foe.display_name,
-			ENEMY_TEAM, foe.world_cell, ENEMY_HP, foe.elevation,
+			ENEMY_TEAM, foe.world_cell, foe.max_hp, foe.elevation,
 			foe.height_units, MOVE_BUDGET, 1.0)
 		if i == 0:
 			_enemy_combatant = foe_combatant
@@ -411,6 +460,13 @@ func start_encounter() -> bool:
 	highlights.grid = room.grid
 	ui.begin()
 	_combat_camera_zoom()
+	# A triggered battle suspends Build Mode: hostile rooms can aggro
+	# while construction_mode is on, and the fight must own input
+	# outright. Mode re-entry stays blocked for the whole encounter
+	# via any_active() checks in every panel/controller.
+	var controller := get_tree().get_first_node_in_group(&"block_placement_controller") as BlockPlacementController
+	if controller != null:
+		controller.construction_mode = false
 	return true
 
 # ------------------------------------------------------------------
@@ -793,6 +849,162 @@ func _pick_wander_cell(room: Room, foe: CombatEnemy, grid: CombatGrid) -> Vector
 	if candidates.is_empty():
 		return Vector2i(-1, -1)
 	return candidates[randi() % candidates.size()]
+
+# ------------------------------------------------------------------
+# Administration Mode: spawn director + hostile rooms
+# ------------------------------------------------------------------
+
+## Per-frame spawn countdown. Skipped entirely in multiplayer or
+## while an encounter is live (the countdown restarts fresh after
+## teardown instead of dumping a backlog of spawns).
+func _update_enemy_spawns(delta: float) -> void:
+	if not _mp_allows_combat() or session != null:
+		_spawn_countdown = SPAWN_INTERVAL
+		return
+	_spawn_countdown -= delta
+	if _spawn_countdown > 0.0:
+		return
+	_spawn_countdown = SPAWN_INTERVAL
+	_spawn_wave()
+
+## One spawn wave: for every room on the active floor whose spec has
+## enemy_spawns, each under-filled entry gets ONE new enemy (cap =
+## concurrent alive, so a room configured for 2 slimes reaches 2
+## over two waves and refills after kills).
+func _spawn_wave() -> void:
+	if _floor_manager == null or _floor_manager.active_floor == null:
+		return
+	var world := get_tree().get_first_node_in_group(&"room_worlds") as RoomWorld
+	if world == null:
+		return
+	for room in world.get_rooms():
+		if room == null or not is_instance_valid(room):
+			continue
+		var spec := _floor_manager.active_floor.find_room_spec(room.room_coordinates)
+		if spec == null or spec.enemy_spawns.is_empty():
+			continue
+		for entry in spec.enemy_spawns:
+			if not (entry is Dictionary):
+				continue
+			var enemy_id := StringName(str((entry as Dictionary).get("enemy", "")))
+			var cap := int((entry as Dictionary).get("count", 0))
+			if cap <= 0 or not EnemyCatalog.has(enemy_id):
+				continue
+			if _alive_count_in_room(room, enemy_id) >= cap:
+				continue
+			_spawn_director_enemy(room, enemy_id)
+
+## Live (not death-animating, not queued) enemies of one catalog id
+## inside a room. Legacy &""-id spawns count as slime.
+func _alive_count_in_room(room: Room, enemy_id: StringName) -> int:
+	var count := 0
+	for foe in enemies:
+		if foe == null or not is_instance_valid(foe) or foe.death_pending \
+				or foe.is_queued_for_deletion():
+			continue
+		if foe.room == room and _foe_catalog_id(foe) == enemy_id:
+			count += 1
+	return count
+
+static func _foe_catalog_id(foe: CombatEnemy) -> StringName:
+	return foe.enemy_id if foe.enemy_id != &"" else EnemyCatalog.SLIME
+
+## Spawns one catalog enemy at a random standable cell of the room
+## and arms wandering like the prototype spawn. A drop inside the
+## player's current hostile room aggros immediately.
+func _spawn_director_enemy(room: Room, enemy_id: StringName) -> CombatEnemy:
+	var local := _pick_spawn_cell(room)
+	if local.x < 0:
+		return null
+	var foe := spawn_enemy_at(room, local, enemy_id)
+	if foe == null:
+		return null
+	wander_enabled = true
+	_wander_cooldown = randf_range(WANDER_MIN_DELAY, WANDER_MAX_DELAY)
+	if player != null and is_instance_valid(player) and player.room == room:
+		_check_hostile_room(room)
+	return foe
+
+## Random standable room-local spawn cell: inside the footprint, not
+## the player's cell, not occupied by a live enemy, and — while the
+## player stands in the room — at least 3 cells away so a passive
+## room doesn't materialize a foe on the player's face.
+func _pick_spawn_cell(room: Room) -> Vector2i:
+	if room.block_layer == null or room.grid == null:
+		return Vector2i(-1, -1)
+	var probe := CombatGrid.new()
+	probe.setup(room.block_layer, room)
+	var player_here := player != null and is_instance_valid(player) \
+		and player.room == room
+	var player_cell := _player_world_cell()
+	var candidates: Array[Vector2i] = []
+	for y in room.size.y:
+		for x in room.size.x:
+			var local := Vector2i(x, y)
+			if not room.has_footprint_cell(local):
+				continue
+			var world_cell := room.world_cell_coordinates(local)
+			if world_cell == player_cell:
+				continue
+			if player_here and CombatGrid.get_distance(world_cell, player_cell) < 3:
+				continue
+			var occupied := false
+			for foe in enemies:
+				if is_instance_valid(foe) and not foe.death_pending \
+						and foe.room == room and foe.world_cell == world_cell:
+					occupied = true
+					break
+			if occupied:
+				continue
+			if not probe.can_stand(world_cell, 2.0):
+				continue
+			candidates.append(local)
+	if candidates.is_empty():
+		return Vector2i(-1, -1)
+	return candidates[randi() % candidates.size()]
+
+## Hostile-room watcher, run every frame. player.room flips to the
+## destination BEFORE the transition slide finishes, so entry alone
+## isn't enough — the check re-runs each frame while the current
+## room could still aggro (hostile spec + live foes inside), which
+## also covers foes spawned mid-visit and transient guards clearing
+## (slide landing, modal closing). _check_hostile_room's own guards
+## make steady-state calls cheap no-ops; peaceful rooms cost one
+## spec lookup per room change only.
+func _update_hostile_trigger() -> void:
+	if player == null or not is_instance_valid(player):
+		_last_player_room = null
+		return
+	var room := player.room
+	if room == null:
+		_last_player_room = null
+		return
+	if room != _last_player_room or _hostile_room_has_trigger(room):
+		_check_hostile_room(room)
+	_last_player_room = room
+
+## Static half of the hostile check: the active floor's spec is
+## hostile AND at least one live enemy stands inside. No transient
+## guards — used both to decide "pending vs seen" and inside
+## _check_hostile_room.
+func _hostile_room_has_trigger(room: Room) -> bool:
+	if _floor_manager == null or _floor_manager.active_floor == null:
+		return false
+	var spec := _floor_manager.active_floor.find_room_spec(room.room_coordinates)
+	return spec != null and spec.hostile \
+		and not _enemies_in_room(room).is_empty()
+
+## Auto-encounter check for one room: hostile spec + live enemies
+## inside, then the usual encounter guards (no session, no modal,
+## single-player, player not mid-move). Distance to the foe is NOT
+## required — stepping into the room is the trigger. Also called by
+## the spawn director when a foe drops into the player's room.
+func _check_hostile_room(room: Room) -> bool:
+	if room == null or not _hostile_room_has_trigger(room):
+		return false
+	if not _hostile_encounter_ready() or player._is_moving:
+		return false
+	return start_hostile_encounter()
 
 # ------------------------------------------------------------------
 # Enemy turn (deterministic prototype AI)
@@ -1412,9 +1624,14 @@ func _cell_marker(world_cell: Vector2i, texture: Texture2D,
 # Enemy spawning (prototype, single-player only)
 # ------------------------------------------------------------------
 
-## Spawns the prototype enemy on an explicit room-local cell. Used by
-## tests and debug tooling; the game uses spawn_prototype_enemy().
-func spawn_enemy_at(room: Room, local_cell: Vector2i) -> CombatEnemy:
+## Spawns an enemy on an explicit room-local cell. Used by tests and
+## debug tooling; the game uses spawn_prototype_enemy() and the
+## Administration Mode spawn director. enemy_id selects the
+## EnemyCatalog entry (&"" = legacy slime defaults); catalog fields
+## (art root, display name, HP) are applied BEFORE add_child so
+## CombatEnemy._ready builds the right sprites.
+func spawn_enemy_at(room: Room, local_cell: Vector2i,
+		enemy_id: StringName = &"") -> CombatEnemy:
 	_prune_enemies()
 	if room == null or room.block_layer == null or room.grid == null:
 		return null
@@ -1439,11 +1656,22 @@ func spawn_enemy_at(room: Room, local_cell: Vector2i) -> CombatEnemy:
 	foe.block_layer = room.block_layer
 	foe.world_cell = world_cell
 	foe.elevation = probe.stand_elevation_at(world_cell)
+	_apply_enemy_def(foe, enemy_id)
 	add_child(foe)
 	enemies.append(foe)
 	_refresh_enemy_ref()
 	foe.face_toward_world(_player_world_cell())
 	return foe
+
+## Applies an EnemyCatalog def to a fresh CombatEnemy (before it
+## enters the tree). &"" and unknown ids keep the legacy slime
+## defaults — every pre-catalog spawn path behaves identically.
+func _apply_enemy_def(foe: CombatEnemy, enemy_id: StringName) -> void:
+	if enemy_id == &"" or not EnemyCatalog.has(enemy_id):
+		return
+	foe.enemy_id = enemy_id
+	foe.display_name = EnemyCatalog.display_name(enemy_id)
+	foe.max_hp = EnemyCatalog.hp(enemy_id)
 
 ## Picks a standable cell a few steps from the player and spawns the
 ## prototype enemy there. Returns null when no suitable cell exists.

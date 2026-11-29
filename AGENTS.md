@@ -805,7 +805,36 @@ bullets below.
   ally cell and EACH enemy `place_at_world`s its own marked enemy
   cell (pool order = spawn order; extras keep positions) before
   combatants capture their start cells; empty/unusable marks keep
-  legacy positions.
+  legacy positions. Clicking a room with no battle tool armed opens
+  the room inspector, which in admin mode also shows a "Hostile
+  Room" checkbox (`FloorRoomSpec.hostile` via
+  `FloorManager.set_room_hostile`) and an "Enemies…" button; R opens
+  the enemy catalogue panel for the room under the cursor. The
+  catalogue edits `FloorRoomSpec.enemy_spawns`
+  (`[{"enemy": <EnemyCatalog id>, "count": <max CONCURRENT alive>}]`
+  via `FloorManager.set_room_enemy_spawns`) — counts are caps, not
+  totals. `EnemyCatalog` (Scripts/Combat) defines spawnable types
+  (slime, crawler: display name, art root, HP; attack damage stays
+  the resolver's flat ATTACK_DAMAGE). `CombatEnemy.enemy_id`/
+  `max_hp`/`display_name` carry the catalog def into combat.
+  `CombatManager._update_enemy_spawns` runs a spawn director: every
+  `SPAWN_INTERVAL` (20s) each configured room's under-filled entries
+  get ONE enemy at a random standable cell (`_pick_spawn_cell`,
+  ≥3 cells from a player inside the room), capped per type, paused
+  during encounters, single-player only; spawned foes wander like
+  the prototype. `FloorRoomSpec.hostile` + live foes + player inside
+  = auto encounter: `_update_hostile_trigger` re-checks the player's
+  room every frame (entry transitions flip `player.room` before the
+  slide ends, and mid-visit spawns must aggro too) through
+  `_check_hostile_room` → `start_hostile_encounter`, which shares
+  `_begin_encounter` with `start_encounter` but skips the
+  INTERACT_RANGE check. Encounter guards still apply (no session,
+  not mid-move, MP off) except that hostile auto-start ignores
+  Build Mode (`construction_mode`): `_modal_open` was split into
+  `_blocking_modal` (panels/chat/editors — still block everything)
+  plus the construction check that only `_encounter_ready` (the E
+  path) honors. Once combat starts, `any_active` locks the
+  placement controller anyway.
 - Floor portals (Phase P1): `FloorPortal` resources on
   `Floor.portals` link one GLOBAL world cell to another floor —
   independent from `RoomConnection` (which stays intra-floor).

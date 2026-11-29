@@ -70,6 +70,16 @@ const ACTION_FOLDERS := {
 
 enum VisualMode { IDLE, WALK, ACTION, DEATH }
 
+## Spawn hitch fix: building SpriteFrames decodes every clip PNG and
+## _computing_offsets pixel-scans them all — far too heavy to repeat
+## per spawn (spawn waves would stutter every 20s). The built art is
+## cached per resolved art root; the first enemy of each pack pays
+## the cost once, later spawns reuse the shared SpriteFrames.
+static var _art_cache := {}
+## Per-texture pixel metrics (bottom margin / feet center) — the
+## scans call get_image() which decompresses; cache by instance id.
+static var _metric_cache := {}
+
 var world_cell := Vector2i.ZERO
 var elevation := 0.0
 var height_units := 2.0
@@ -77,6 +87,13 @@ var height_units := 2.0
 ## (&"enemy" for the first foe, &"enemy_2"... for the rest). Empty
 ## outside combat — lets CombatManager map session ids back to nodes.
 var combatant_id: StringName = &""
+## EnemyCatalog id (&"slime", &"crawler", ...) chosen at spawn.
+## &"" keeps the legacy default art (ENEMY_ROOT) — test fixtures that
+## never set it behave exactly like before.
+var enemy_id := &""
+## Combatant HP seeded from EnemyCatalog at spawn; CombatManager
+## reads it when building the encounter's Combatant.
+var max_hp := 8
 var grid: IsometricGrid
 var block_layer: BlockLayer
 var room: Room
@@ -109,10 +126,28 @@ var room_deemphasis_material: Material = null
 
 func _ready() -> void:
 	_root = _resolve_root()
+	var cached: Variant = _art_cache.get(_root)
+	if cached is Dictionary:
+		# Reuse the pack's built art — SpriteFrames is shareable
+		# across AnimatedSprite2D instances.
+		_rotation_textures = (cached as Dictionary)["rotations"]
+		_anim_y_offsets = (cached as Dictionary)["y_offsets"]
+	else:
+		# First enemy of this pack: build once, then cache. _build_
+		# frames fills _rotation_textures/_anim_y_offsets as side
+		# effects; duplicate so later enemies can't mutate the cache.
+		var frames := _build_frames()
+		_art_cache[_root] = {
+			"frames": frames,
+			"rotations": _rotation_textures.duplicate(),
+			"y_offsets": _anim_y_offsets.duplicate(),
+		}
+		_rotation_textures = _art_cache[_root]["rotations"]
+		_anim_y_offsets = _art_cache[_root]["y_offsets"]
 	_visual = AnimatedSprite2D.new()
 	_visual.name = "Visual"
 	_visual.texture_filter = CanvasItem.TEXTURE_FILTER_PARENT_NODE
-	_visual.sprite_frames = _build_frames()
+	_visual.sprite_frames = _art_cache[_root]["frames"]
 	if _root == FALLBACK_ROOT:
 		_visual.modulate = FALLBACK_TINT
 	_visual.animation_finished.connect(_on_animation_finished)
@@ -123,10 +158,20 @@ func _ready() -> void:
 
 func _resolve_root() -> String:
 	# exists() guard: load() logs an engine error per missing file.
+	# Catalog enemies use their own pack root; &"" (and any id whose
+	# pack lacks rotations/south-west.png) falls through to the same
+	# ENEMY_ROOT/FALLBACK_ROOT chain as before.
+	var preferred := ENEMY_ROOT
+	if enemy_id != &"":
+		var catalog_root: String = EnemyCatalog.root(enemy_id)
+		if not catalog_root.is_empty():
+			preferred = catalog_root
+	if ResourceLoader.exists("%s/rotations/south-west.png" % preferred):
+		return preferred
 	if ResourceLoader.exists("%s/rotations/south-west.png" % ENEMY_ROOT):
 		return ENEMY_ROOT
 	if ResourceLoader.exists("%s/rotations/south-west.png" % FALLBACK_ROOT):
-		push_warning("CombatEnemy: '%s' missing — using fallback art." % ENEMY_ROOT)
+		push_warning("CombatEnemy: '%s' missing — using fallback art." % preferred)
 		return FALLBACK_ROOT
 	push_warning("CombatEnemy: no enemy art found; sprite will be blank.")
 	return ""
@@ -526,6 +571,20 @@ func _computing_offsets(frames: SpriteFrames) -> void:
 			+ (clip_margin - idle_margin)
 
 func _sprite_bottom_margin(texture: Texture2D) -> float:
+	if texture == null:
+		return 0.0
+	var key := texture.get_instance_id()
+	var entry: Variant = _metric_cache.get(key)
+	if entry is Dictionary and (entry as Dictionary).has("bottom"):
+		return float((entry as Dictionary)["bottom"])
+	var margin := _scan_bottom_margin(texture)
+	if not (entry is Dictionary):
+		entry = {}
+	(entry as Dictionary)["bottom"] = margin
+	_metric_cache[key] = entry
+	return margin
+
+func _scan_bottom_margin(texture: Texture2D) -> float:
 	var image := texture.get_image()
 	if image == null:
 		return 0.0
@@ -541,6 +600,20 @@ func _sprite_bottom_margin(texture: Texture2D) -> float:
 ## sprite's horizontal center — same lowest-opaque-row scan as
 ## _sprite_bottom_margin (mirrors Player._sprite_feet_center_offset).
 func _sprite_feet_center_offset(texture: Texture2D) -> float:
+	if texture == null:
+		return 0.0
+	var key := texture.get_instance_id()
+	var entry: Variant = _metric_cache.get(key)
+	if entry is Dictionary and (entry as Dictionary).has("center"):
+		return float((entry as Dictionary)["center"])
+	var offset := _scan_feet_center_offset(texture)
+	if not (entry is Dictionary):
+		entry = {}
+	(entry as Dictionary)["center"] = offset
+	_metric_cache[key] = entry
+	return offset
+
+func _scan_feet_center_offset(texture: Texture2D) -> float:
 	var image := texture.get_image()
 	if image == null:
 		return 0.0

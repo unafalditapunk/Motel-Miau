@@ -225,6 +225,23 @@ var _room_panel_delete: Button
 var _room_delete_armed := false
 var _room_panel_show_from_outside: CheckBox
 var _room_panel_show_outside: CheckBox
+## Administration Mode extras on the room panel: hostile flag
+## (auto-battle on entry) and the enemy catalogue shortcut. Hidden
+## outside admin mode — normal Creation Mode keeps the plain panel.
+var _room_panel_hostile: CheckBox
+var _room_panel_enemies: Button
+## Enemy catalogue panel (admin mode, R key or the room panel's
+## Enemies button): one SpinBox per EnemyCatalog id setting the
+## room's max concurrent alive count. _enemy_panel_room is the Room
+## being edited; _enemy_spins maps enemy id -> SpinBox.
+var _enemy_panel_layer: CanvasLayer
+var _enemy_panel: PanelContainer
+var _enemy_panel_info: Label
+var _enemy_panel_status: Label
+var _enemy_panel_apply: Button
+var _enemy_panel_room: Room = null
+var _enemy_spins := {}
+const MAX_ROOM_ENEMIES := 8
 ## Multiplayer client: cached manager + count of structural requests
 ## awaiting a server result (create/delete/visibility).
 var _struct_mgr: MultiplayerManager
@@ -277,6 +294,7 @@ func _ready() -> void:
 	_build_panel()
 	_build_room_panel()
 	_build_portal_panel()
+	_build_enemy_panel()
 
 func _build_hud() -> void:
 	_hud_layer = CanvasLayer.new()
@@ -402,6 +420,18 @@ func _build_room_panel() -> void:
 	_room_panel_show_outside.text = "Show outside"
 	_room_panel_show_outside.toggled.connect(_on_room_option_toggled)
 	options.add_child(_room_panel_show_outside)
+	_room_panel_hostile = CheckBox.new()
+	_room_panel_hostile.name = "HostileRoomCheck"
+	_room_panel_hostile.text = "Hostile Room"
+	_room_panel_hostile.tooltip_text = "Players entering this room auto-start a battle with the enemies inside."
+	_room_panel_hostile.toggled.connect(_on_room_hostile_toggled)
+	options.add_child(_room_panel_hostile)
+	_room_panel_enemies = Button.new()
+	_room_panel_enemies.name = "RoomEnemiesButton"
+	_room_panel_enemies.text = "Enemies…"
+	_room_panel_enemies.tooltip_text = "Choose which enemies this room keeps spawning (R in admin mode)."
+	_room_panel_enemies.pressed.connect(_on_room_enemies_pressed)
+	options.add_child(_room_panel_enemies)
 	var buttons := HBoxContainer.new()
 	buttons.alignment = BoxContainer.ALIGNMENT_END
 	buttons.add_theme_constant_override(&"separation", 8)
@@ -493,6 +523,148 @@ func _build_portal_panel() -> void:
 	buttons.add_child(close)
 	_portal_panel_layer.visible = false
 
+## Enemy catalogue panel (admin mode): one row per EnemyCatalog id —
+## name, a - / count / + stepper, and Apply. The count is the room's
+## max CONCURRENT alive of that type; the spawn director tops it up
+## every CombatManager.SPAWN_INTERVAL seconds.
+func _build_enemy_panel() -> void:
+	_enemy_panel_layer = CanvasLayer.new()
+	_enemy_panel_layer.name = "EnemyPanel"
+	_enemy_panel_layer.layer = PANEL_LAYER
+	add_child(_enemy_panel_layer)
+	_enemy_panel = PanelContainer.new()
+	PixelUi.style_panel(_enemy_panel)
+	_enemy_panel.set_anchors_preset(Control.PRESET_CENTER)
+	_enemy_panel.position = Vector2(-140.0, -80.0)
+	_enemy_panel.custom_minimum_size = Vector2(280.0, 0.0)
+	_enemy_panel_layer.add_child(_enemy_panel)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override(&"separation", 6)
+	_enemy_panel.add_child(box)
+	var title := Label.new()
+	title.text = "Room Enemies"
+	PixelUi.style_label(title, PixelUi.TEXT_COLOR, 12)
+	box.add_child(title)
+	_enemy_panel_info = Label.new()
+	PixelUi.style_label(_enemy_panel_info, PixelUi.TEXT_COLOR, 10)
+	_enemy_panel_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(_enemy_panel_info)
+	for enemy_id in EnemyCatalog.ids():
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override(&"separation", 6)
+		box.add_child(row)
+		var name_label := Label.new()
+		name_label.text = EnemyCatalog.display_name(enemy_id)
+		PixelUi.style_label(name_label, PixelUi.TEXT_COLOR, 10)
+		name_label.custom_minimum_size = Vector2(90.0, 0.0)
+		row.add_child(name_label)
+		var minus := Button.new()
+		minus.text = "-"
+		PixelUi.style_button(minus, true)
+		minus.custom_minimum_size = Vector2(28.0, 0.0)
+		minus.pressed.connect(_enemy_spin_delta.bind(enemy_id, -1))
+		row.add_child(minus)
+		var spin := SpinBox.new()
+		spin.min_value = 0
+		spin.max_value = MAX_ROOM_ENEMIES
+		spin.step = 1
+		spin.value = 0
+		spin.custom_minimum_size = Vector2(56.0, 0.0)
+		spin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_enemy_spins[enemy_id] = spin
+		row.add_child(spin)
+		var plus := Button.new()
+		plus.text = "+"
+		PixelUi.style_button(plus, true)
+		plus.custom_minimum_size = Vector2(28.0, 0.0)
+		plus.pressed.connect(_enemy_spin_delta.bind(enemy_id, 1))
+		row.add_child(plus)
+	_enemy_panel_status = Label.new()
+	PixelUi.style_label(_enemy_panel_status, Color(1.0, 0.6, 0.4), 10)
+	_enemy_panel_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(_enemy_panel_status)
+	var hint := Label.new()
+	PixelUi.style_label(hint, PixelUi.TEXT_COLOR, 9)
+	hint.text = "Count = max alive at once; the room tops up every %ds." % int(CombatManager.SPAWN_INTERVAL)
+	box.add_child(hint)
+	var buttons := HBoxContainer.new()
+	buttons.alignment = BoxContainer.ALIGNMENT_END
+	buttons.add_theme_constant_override(&"separation", 8)
+	box.add_child(buttons)
+	_enemy_panel_apply = Button.new()
+	_enemy_panel_apply.text = "Apply"
+	PixelUi.style_button(_enemy_panel_apply, true)
+	_enemy_panel_apply.pressed.connect(_on_enemy_panel_apply)
+	buttons.add_child(_enemy_panel_apply)
+	var close := Button.new()
+	close.text = "Close"
+	PixelUi.style_button(close, true)
+	close.pressed.connect(_close_enemy_panel)
+	buttons.add_child(close)
+	_enemy_panel_layer.visible = false
+
+func _enemy_panel_is_open() -> bool:
+	return _enemy_panel_layer != null and _enemy_panel_layer.visible
+
+func _close_enemy_panel() -> void:
+	if _enemy_panel_layer != null:
+		_enemy_panel_layer.visible = false
+	_enemy_panel_room = null
+
+func _enemy_spin_delta(enemy_id: StringName, delta: int) -> void:
+	var spin: SpinBox = _enemy_spins.get(enemy_id)
+	if spin == null:
+		return
+	spin.value = clampi(int(spin.value) + delta, 0, MAX_ROOM_ENEMIES)
+
+## Opens the catalogue for a room (admin mode only — callers gate).
+## Spins reflect the spec's current enemy_spawns so reopening never
+## silently discards unsaved-looking state.
+func _open_enemy_panel(room: Room) -> void:
+	if room == null or _enemy_panel == null:
+		return
+	_enemy_panel_room = room
+	var counts := {}
+	var floor_manager := _floor_manager()
+	if floor_manager != null and floor_manager.active_floor != null:
+		var spec := floor_manager.active_floor.find_room_spec(room.room_coordinates)
+		if spec != null:
+			for entry in spec.enemy_spawns:
+				if entry is Dictionary:
+					counts[StringName(str(entry.get("enemy", "")))] = \
+						int(entry.get("count", 0))
+	_enemy_panel_info.text = "Room %s — enemies spawn over time, up to the count alive." % _id_label(room.room_coordinates)
+	for enemy_id in _enemy_spins:
+		(_enemy_spins[enemy_id] as SpinBox).set_value_no_signal(
+			float(counts.get(enemy_id, 0)))
+	_enemy_panel_status.text = ""
+	if _structural_readonly():
+		_enemy_panel_status.text = "Multiplayer: edits are server-authoritative."
+		_enemy_panel_apply.disabled = true
+	else:
+		_enemy_panel_apply.disabled = false
+	_enemy_panel_layer.visible = true
+
+func _on_enemy_panel_apply() -> void:
+	var room := _enemy_panel_room
+	if room == null or not is_instance_valid(room):
+		_close_enemy_panel()
+		return
+	if _structural_readonly():
+		_enemy_panel_status.text = "Multiplayer: edits are sent to the server for approval."
+		return
+	var spawns: Array = []
+	for enemy_id in _enemy_spins:
+		var count := int((_enemy_spins[enemy_id] as SpinBox).value)
+		if count > 0:
+			spawns.append({"enemy": String(enemy_id), "count": count})
+	var floor_manager := _floor_manager()
+	if floor_manager != null \
+			and floor_manager.set_room_enemy_spawns(room.room_coordinates, spawns):
+		_enemy_panel_status.text = "Saved — the room will keep up to %d enemy group(s)." % spawns.size()
+	else:
+		_enemy_panel_status.text = "Save failed — no active floor or room spec."
+
 func _process(_delta: float) -> void:
 	if not active:
 		return
@@ -541,6 +713,12 @@ func _handle_editor_key(keycode: Key) -> void:
 	if _portal_panel_is_open():
 		if keycode == KEY_ESCAPE:
 			_close_portal_panel()
+			get_viewport().set_input_as_handled()
+		return
+	# The enemy catalogue owns the keyboard the same way.
+	if _enemy_panel_is_open():
+		if keycode == KEY_ESCAPE:
+			_close_enemy_panel()
 			get_viewport().set_input_as_handled()
 		return
 	# While the confirmation panel is open it owns the keyboard except
@@ -639,16 +817,18 @@ func _handle_editor_mouse(mouse_button: InputEventMouseButton) -> void:
 			else:
 				_finish_drag()
 		elif _press_cell == cursor_cell:
-			if admin_active:
-				if tool == Tool.BATTLE_ALLY:
-					_handle_battle_cell_click(FloorManager.BATTLE_TEAM_ALLY)
-				elif tool == Tool.BATTLE_ENEMY:
-					_handle_battle_cell_click(FloorManager.BATTLE_TEAM_ENEMY)
-			elif tool == Tool.SPAWN:
+			if admin_active and tool == Tool.BATTLE_ALLY:
+				_handle_battle_cell_click(FloorManager.BATTLE_TEAM_ALLY)
+			elif admin_active and tool == Tool.BATTLE_ENEMY:
+				_handle_battle_cell_click(FloorManager.BATTLE_TEAM_ENEMY)
+			elif not admin_active and tool == Tool.SPAWN:
 				_handle_spawn_click()
-			elif tool == Tool.PORTAL:
+			elif not admin_active and tool == Tool.PORTAL:
 				_handle_portal_click()
 			else:
+				# Admin mode with no battle tool (or any non-tool click
+				# in creation GRID view) inspects the room under the
+				# cursor — this is how the hostile/enemy rows open.
 				_handle_room_click()
 		get_viewport().set_input_as_handled()
 
@@ -738,6 +918,7 @@ func exit() -> void:
 	_close_panel()
 	_close_room_panel()
 	_close_portal_panel()
+	_close_enemy_panel()
 	cursor_cell_valid = false
 	_restore_world_contents()
 	if _room_world != null:
@@ -865,8 +1046,9 @@ func _enter_admin_mode() -> void:
 	_close_panel()
 	_close_room_panel()
 	_close_portal_panel()
+	_close_enemy_panel()
 	_apply_view_visibility()
-	_set_notice("Administration Mode — [H] ally cells  [E] enemy cells  [Q/F/Esc] back")
+	_set_notice("Administration Mode — [H] ally cells  [E] enemy cells  [R] enemies  [Q/F/Esc] back")
 
 func _exit_admin_mode() -> void:
 	if not admin_active:
@@ -874,6 +1056,7 @@ func _exit_admin_mode() -> void:
 	admin_active = false
 	admin_blueprint = false
 	tool = Tool.NONE
+	_close_enemy_panel()
 	_apply_view_visibility()
 
 func _handle_admin_key(keycode: Key) -> void:
@@ -889,6 +1072,10 @@ func _handle_admin_key(keycode: Key) -> void:
 			# under the battle markers, like creation's GRID view.
 			admin_blueprint = not admin_blueprint
 			_apply_view_visibility()
+			get_viewport().set_input_as_handled()
+		KEY_R:
+			# Enemy catalogue for the room under the cursor.
+			_open_enemy_panel_at_cursor()
 			get_viewport().set_input_as_handled()
 		RESET_VIEW_KEY:
 			_focus_overview()
@@ -943,6 +1130,20 @@ func _handle_battle_cell_click(team: StringName) -> void:
 			cursor_cell.x, cursor_cell.y])
 	else:
 		_set_notice("Battle cell refused — see console for the reason.")
+
+## R in admin mode: opens the enemy catalogue for the room under the
+## cursor (falls back to the room panel's room when the cursor is
+## outside every footprint).
+func _open_enemy_panel_at_cursor() -> void:
+	var room: Room = null
+	if _room_world != null and cursor_cell_valid:
+		room = _room_world.get_room_at_world_cell(cursor_cell)
+	if room == null:
+		room = _room_panel_room
+	if room == null:
+		_set_notice("Enemy catalogue needs a room — click one first.")
+		return
+	_open_enemy_panel(room)
 
 ## LMB press+release on the same cell while the portal tool is active:
 ## opens the portal panel for that cell — edit mode when a portal
@@ -1389,6 +1590,15 @@ func _open_room_panel(room: Room) -> void:
 		_room_panel_status.text = "Cannot delete: %s" % str(verdict.get("reason", ""))
 	else:
 		_room_panel_status.text = ""
+	# Administration Mode extras: hostile flag + enemy catalogue only
+	# make sense while admin tools are active.
+	_room_panel_hostile.visible = admin_active
+	_room_panel_enemies.visible = admin_active
+	if admin_active:
+		var spec := floor_manager.active_floor.find_room_spec(room.room_coordinates) \
+			if floor_manager != null and floor_manager.active_floor != null else null
+		_room_panel_hostile.disabled = _structural_readonly()
+		_room_panel_hostile.set_pressed_no_signal(spec != null and spec.hostile)
 	# Reflect the room's current options; setting button_pressed does
 	# not emit toggled, so this never retriggers the handler.
 	_room_panel_show_from_outside.set_pressed_no_signal(room.show_from_outside)
@@ -1424,6 +1634,28 @@ func _on_room_option_toggled(_pressed: bool = false) -> void:
 			floor_manager.save_floor_layout()
 	if _room_world != null:
 		_room_world.visuals.begin_transition()
+
+## Hostile Room checkbox (admin mode): persists the flag on the
+## room's FloorRoomSpec — CombatManager auto-starts an encounter
+## when the player enters a hostile room containing live enemies.
+func _on_room_hostile_toggled(pressed: bool) -> void:
+	var room := _room_panel_room
+	if room == null or not is_instance_valid(room):
+		return
+	if _structural_readonly():
+		_room_panel_hostile.set_pressed_no_signal(not pressed)
+		_room_panel_status.text = "Multiplayer: edits are sent to the server for approval."
+		return
+	var floor_manager := _floor_manager()
+	if floor_manager != null \
+			and floor_manager.set_room_hostile(room.room_coordinates, pressed):
+		_room_panel_status.text = "Hostile: %s." % ("on" if pressed else "off")
+	else:
+		_room_panel_hostile.set_pressed_no_signal(not pressed)
+		_room_panel_status.text = "Hostile flag save failed — no active floor or room spec."
+
+func _on_room_enemies_pressed() -> void:
+	_open_enemy_panel(_room_panel_room)
 
 func _on_room_delete() -> void:
 	if _room_panel_room == null or not is_instance_valid(_room_panel_room):
@@ -1707,7 +1939,7 @@ func _update_hud() -> void:
 		return
 	var lines: Array[String] = []
 	if admin_active:
-		lines.append("ADMINISTRATION MODE  [V] %s view  [H] ally cells  [E] enemy cells  [B] overview  [Q/F/Esc] creation" % (
+		lines.append("ADMINISTRATION MODE  [V] %s view  [H] ally cells  [E] enemy cells  [R] enemies  [B] overview  [Q/F/Esc] creation" % (
 			"blueprint" if admin_blueprint else "rooms"))
 		if tool == Tool.BATTLE_ALLY:
 			lines.append("[H] ally tool  LMB: %s ally start cell" % _battle_cell_action(FloorManager.BATTLE_TEAM_ALLY))

@@ -39,6 +39,16 @@ extends Resource
 ## like spawn_points.
 @export var ally_cells: Array[Vector2i] = []
 @export var enemy_cells: Array[Vector2i] = []
+## Hostile room: when a player enters the room, CombatManager
+## auto-starts an encounter with every live enemy inside it (no E
+## press, no INTERACT_RANGE check). Still single-player only.
+@export var hostile := false
+## Spawn table for Administration Mode's enemy catalogue: each entry
+## is {"enemy": <EnemyCatalog id String>, "count": <max alive in this
+## room>}. CombatManager's spawn director tops every entry up to its
+## cap on a fixed interval — the count is a CONCURRENT cap, not a
+## total. Entries with count <= 0 or unknown enemy ids are ignored.
+@export var enemy_spawns: Array[Dictionary] = []
 
 ## Global cell rects that make up this spec's footprint: the stored
 ## sections, or the single global_origin+size rectangle.
