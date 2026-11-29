@@ -23,7 +23,8 @@ Smoke tests (SceneTree scripts in `Scripts/Test/`): PrototypeSmokeTest,
 PlayerCollisionSmokeTest, CameraSmokeTest, PlayerDirectionSmokeTest,
 RoomWorldSmokeTest, RoomTransitionSmokeTest, MainRoomWorldSmokeTest,
 RoomLayoutSmokeTest, RoomConnectionSmokeTest, RoomNeighborhoodSmokeTest,
-SaveIntegritySmokeTest, TileSmokeTest, CarpetSmokeTest,
+SaveIntegritySmokeTest, TileSmokeTest, TileVariantSmokeTest,
+CarpetSmokeTest,
 BuildingCatalogSmokeTest, BuildingUiSmokeTest, FloorSmokeTest,
 FloorPersistenceSmokeTest, FloorPanelSmokeTest,
 FloorManagementSmokeTest, CreationModeSmokeTest,
@@ -313,6 +314,36 @@ bullets below.
   and to blocks on the same cell (tree order). Carpets also sort at
   surface depth so they always render above every tile; blocks still
   win over carpets via child order (BlockLayer is added last).
+- Tile variants (`TileVariantSet`, Scripts/Objects): optional
+  `@export variant_set` on `TileDefinition` breaks floor repetition —
+  the set pre-crops `variant_count` (default 24, cap 256) 64×32
+  windows at seeded-random positions inside an 8px margin of a 256×256
+  source texture, once, lazily, then applies a diamond alpha mask
+  (`_apply_diamond_mask`) — every floor tile here is a diamond-shaped
+  sprite and variant sources are opaque patterns, so unmasked crops
+  would render as overlapping squares. `TileLayer._tile_texture_for`
+  picks a crop per cell via `variant_index(world_cell)` — a pure
+  integer mix of world coords + `variant_seed` (no engine hash(),
+  session-stable; named variant_seed because `seed` shadows the
+  built-in RNG function) — so the same cell always shows the same
+  crop across sessions/resyncs. `variant_block_size` (default 1)
+  hashes NxN world-cell blocks instead of single cells so neighbors
+  share a crop — grass uses 2 because per-cell random crops show a
+  visible texture seam at every cell edge on non-continuous sources.
+  The mask BLEEDs the diamond ~1px past cell bounds: the exact
+  |nx|+|ny|<=1 test clips the left/right vertex pixels and leaves
+  hairline gaps between tiles. Variants are FLAT 64×32: they ride the
+  normal scale-1 path and floor-tile depth (no tall-tile surface
+  sort), so wiring one onto a tall sprite_texture (grass_iso.png is
+  64×64) replaces the upward decoration with the flat pattern —
+  intended for grass floors. Null/undersized source or empty crops
+  fall back to sprite_texture. `Resources/Tiles/GrassIsoVariantSet.
+  tres` (24 variants, variant_seed 0, source `Assets/Sprites/Textures/
+  texture_grass.png`) is wired into `GrassIso.tres`. To variant
+  another tile, duplicate the set .tres with its own source/variant_seed and
+  assign `variant_set` on the tile def. `TileVariantSmokeTest`
+  covers generation, determinism, distribution, sprite wiring, and
+  fallback with a procedural 256×256 source.
 - Texture filtering / 0.5× zoom shimmer (recurring bug — read before
   "fixing" zoom quality): all sprite `.import` files generate mipmaps.
   World-space sprites (tiles, carpets, markers, player, blocks,

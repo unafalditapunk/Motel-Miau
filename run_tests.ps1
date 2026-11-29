@@ -35,6 +35,7 @@ $Tests = @(
     "FloorManagementSmokeTest",
     "CreationModeSmokeTest",
     "TileSmokeTest",
+    "TileVariantSmokeTest",
     "CarpetSmokeTest",
     "BuildingCatalogSmokeTest",
     "BuildingUiSmokeTest",

@@ -1,0 +1,11 @@
+[gd_resource type="Resource" script_class="TileVariantSet" load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://Scripts/Objects/TileVariantSet.gd" id="1"]
+[ext_resource type="Texture2D" path="res://Assets/Sprites/Textures/texture_grass.png" id="2"]
+
+[resource]
+script = ExtResource("1")
+source_texture = ExtResource("2")
+variant_count = 24
+variant_seed = 0
+variant_block_size = 2

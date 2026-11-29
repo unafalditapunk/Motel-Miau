@@ -1,7 +1,8 @@
-[gd_resource type="Resource" script_class="TileDefinition" load_steps=3 format=3]
+[gd_resource type="Resource" script_class="TileDefinition" load_steps=4 format=3]
 
 [ext_resource type="Script" path="res://Scripts/Objects/TileDefinition.gd" id="1"]
 [ext_resource type="Texture2D" path="res://Assets/Sprites/Tiles/grass_iso.png" id="2"]
+[ext_resource type="Resource" path="res://Resources/Tiles/GrassIsoVariantSet.tres" id="3"]
 
 [resource]
 script = ExtResource("1")
@@ -13,3 +14,4 @@ solid = false
 walkable = true
 requires_support = false
 sprite_texture = ExtResource("2")
+variant_set = ExtResource("3")

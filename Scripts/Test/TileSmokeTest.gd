@@ -120,7 +120,7 @@ func _run_checks() -> void:
 		_expect(_world.tile_layer != null and _world.tile_layer._tiles.has(blocked),
 			"TileLayer missing sprite for elevated tile")
 		var sprite: Sprite2D = _world.tile_layer._tiles[blocked]
-		var expected_sprite_y := _world.room.grid.grid_to_screen_position(Vector2(blocked), surface).y + _tile_anchor_y(blocked_cell.tile)
+		var expected_sprite_y := _world.room.grid.grid_to_screen_position(Vector2(blocked), surface).y + _tile_anchor_y(blocked_cell.tile, sprite.texture)
 		_expect(is_equal_approx(sprite.position.y, expected_sprite_y),
 			"elevated tile sprite not positioned at surface height")
 		var surface_depth := _world.tile_layer._depth_for_cell(blocked, surface)
@@ -186,11 +186,17 @@ func _run_checks() -> void:
 		_world.tile_layer._resync_tiles()
 
 ## Vertical anchor offset TileLayer applies to tall tile sprites
-## (texture taller than tile_height, bottom-center anchor).
-func _tile_anchor_y(tile: TileDefinition) -> float:
-	if tile == null or tile.sprite_texture == null or tile.sprite_anchor != 0:
+## (texture taller than tile_height, bottom-center anchor). Pass the
+## sprite's ACTUAL texture — a variant_set crop is flat 64x32 even
+## when sprite_texture is tall, so measuring the definition alone
+## gives the wrong anchor.
+func _tile_anchor_y(tile: TileDefinition, texture: Texture2D = null) -> float:
+	if tile == null or tile.sprite_anchor != 0:
 		return 0.0
-	var height := tile.sprite_texture.get_size().y
+	var tex := texture if texture != null else tile.sprite_texture
+	if tex == null:
+		return 0.0
+	var height := tex.get_size().y
 	if height <= _room.grid.tile_height + 0.001:
 		return 0.0
 	return _room.grid.tile_height * 0.5 - height * 0.5

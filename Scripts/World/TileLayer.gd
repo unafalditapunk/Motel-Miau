@@ -50,7 +50,7 @@ func _update_tile_sprite(coordinates: Vector2i, cell: RoomCell) -> void:
 		sprite.texture_filter = CanvasItem.TEXTURE_FILTER_PARENT_NODE
 		add_child(sprite)
 		_tiles[coordinates] = sprite
-	var texture := cell.tile.sprite_texture if cell.tile != null else null
+	var texture := _tile_texture_for(coordinates, cell)
 	sprite.texture = texture
 	sprite.visible = texture != null
 	var is_tall := false
@@ -84,6 +84,21 @@ func _update_tile_sprite(coordinates: Vector2i, cell: RoomCell) -> void:
 	var depth := _depth_for_cell(coordinates, cell.tile_elevation)
 	var depth_offset := -54 if compact_depth else -145
 	sprite.z_index = depth if cell.tile_elevation > 0.001 or is_tall else depth + depth_offset
+
+## Texture for a cell: the TileDefinition's variant_set crop picked by
+## world-cell hash when present and usable, else the plain
+## sprite_texture. Hashing world coords (local + cell_origin) means the
+## same world cell always resolves to the same crop.
+func _tile_texture_for(coordinates: Vector2i, cell: RoomCell) -> Texture2D:
+	var def := cell.tile
+	if def == null:
+		return null
+	var variant_set := def.variant_set
+	if variant_set != null:
+		var crop := variant_set.variant_for_cell(coordinates + cell_origin)
+		if crop != null:
+			return crop
+	return def.sprite_texture
 
 func refresh_depths() -> void:
 	_resync_tiles()
