@@ -2515,23 +2515,21 @@ func _restore_roster(floor_def: Floor) -> void:
 func _restore_roster_enemy(room: Room, rec: Dictionary) -> void:
 	var local: Vector2i = rec.get("local", Vector2i(-1, -1))
 	var world_cell := room.world_cell_coordinates(local)
+	var probe := _room_grid_for(room)
 	var reason := ""
 	if local.x < 0 or local.y < 0 \
 			or not room.has_footprint_cell(local):
 		reason = "cell outside the room footprint"
 	elif world_cell == _player_world_cell():
 		reason = "cell is the player's cell"
-	else:
-		var probe := _room_grid_for(room)
-		if not probe.can_stand(world_cell, 2.0):
-			reason = "cell is not standable"
-		elif _occupied_cells_for(room).has(world_cell):
-			reason = "cell is occupied"
+	elif not probe.can_stand(world_cell, 2.0):
+		reason = "cell is not standable"
+	elif _occupied_cells_for(room).has(world_cell):
+		reason = "cell is occupied"
 	if reason != "":
 		push_warning("CombatManager: roster enemy %s not restored in %s — %s." % [
 			str(rec.get("enemy_id", "?")), str(room.room_coordinates), reason])
 		return
-	var probe := _room_grid_for(room)
 	var foe := _spawn_enemy_node(room, world_cell, probe,
 		StringName(rec.get("enemy_id", &"")))
 	if foe == null:
