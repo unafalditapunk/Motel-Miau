@@ -254,7 +254,8 @@ func _test_room_saves() -> void:
 func _test_camera_settled() -> void:
 	if _camera == null or _player == null:
 		return
-	var expected := _player.global_position + _camera.focus_offset
+	var expected := _player.global_position + _camera.focus_offset \
+		+ _player.camera_focus_offset()
 	_expect(_camera.global_position.distance_to(expected) < 1.0, "camera did not follow player in main world")
 	var controller := _world.placement_controller
 	_expect(controller != null and controller.room == _player.room, "placement controller did not follow the player room")

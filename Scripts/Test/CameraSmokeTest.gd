@@ -65,7 +65,8 @@ func _restore_player() -> void:
 		_player.place_at(_original_player_position, _original_player_elevation)
 
 func _check_follow() -> void:
-	var expected: Vector2 = _player.global_position + _camera.focus_offset
+	var expected: Vector2 = _player.global_position + _camera.focus_offset \
+		+ _player.camera_focus_offset()
 	if _camera.global_position.distance_to(expected) > 1.0:
 		push_error("CAMERA_SMOKE: camera did not settle on player. cam=%s expected=%s" % [_camera.global_position, expected])
 		_failed = true
@@ -106,7 +107,8 @@ func _check_overview_holds() -> void:
 		_failed = true
 
 func _check_overview_exit_snaps() -> void:
-	var expected: Vector2 = _player.global_position + _camera.focus_offset
+	var expected: Vector2 = _player.global_position + _camera.focus_offset \
+		+ _player.camera_focus_offset()
 	if _camera.global_position.distance_to(expected) > 2.0:
 		push_error("CAMERA_SMOKE: camera did not snap back to player after leaving overview. cam=%s expected=%s" % [_camera.global_position, expected])
 		_failed = true

@@ -678,6 +678,13 @@ bullets below.
   follow, keeps the normal gameplay zoom ladder), WASD/arrow +
   middle-drag pan, and `focus_on()`. Cursor cell = `grid.screen_to_grid(mouse world pos)` via
   `cursor_cell_for_world_position()` (injectable for headless tests).
+  Follow targets may implement `camera_focus_offset()` — a world-space
+  offset from the node origin to the point the camera centers on;
+  `Player` returns a point `CAMERA_FACE_HEIGHT` (= 40px) above the
+  feet line (plus the feet-anchor/clip ground offsets), so
+  the camera frames the character's face rather than the cell
+  diamond. Applies at every zoom since it's world-space. `focus_offset`
+  remains the manual nudge added on top.
   Room overview camera: below 1× zoom (`_overview_zoom`), the camera
   locks to the current room's padded bounds center
   (`_overview_room_center`, computed from logical grid coords so slide

@@ -134,6 +134,11 @@ func _process(delta: float) -> void:
 
 func _desired_position(target: Node2D) -> Vector2:
 	var desired := target.global_position + focus_offset
+	# Follow targets may declare a focus point offset from their node
+	# origin (Player reports the sprite's face) so the camera centers
+	# on what matters instead of the cell anchor.
+	if target.has_method(&"camera_focus_offset"):
+		desired += target.camera_focus_offset()
 	if clamp_to_center_bounds and center_bounds.has_area():
 		desired.x = clampf(desired.x, center_bounds.position.x, center_bounds.end.x)
 		desired.y = clampf(desired.y, center_bounds.position.y, center_bounds.end.y)

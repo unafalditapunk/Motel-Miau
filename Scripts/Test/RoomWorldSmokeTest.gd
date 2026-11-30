@@ -24,7 +24,8 @@ func _process(_delta: float) -> bool:
 			_camera.follow_smoothing = 0.0
 	_player = _scene.find_child("Player", true, false) as Player
 	if _camera != null and _player != null:
-		var camera_target: Vector2 = _player.global_position + _camera.focus_offset
+		var camera_target: Vector2 = _player.global_position + _camera.focus_offset \
+			+ _player.camera_focus_offset()
 		if _camera.global_position.distance_to(camera_target) > 0.5 and _frames < 60:
 			return false
 	_run_checks()
@@ -192,7 +193,8 @@ func _tile_sprite_offset(room: Room, local: Vector2i) -> Vector2:
 func _test_camera() -> void:
 	if _camera == null or _player == null:
 		return
-	var expected_camera := _player.global_position + _camera.focus_offset
+	var expected_camera := _player.global_position + _camera.focus_offset \
+		+ _player.camera_focus_offset()
 	_expect(_camera.global_position.distance_to(expected_camera) < 1.0, "camera did not follow player: %s vs %s" % [_camera.global_position, expected_camera])
 	for world_cell in [Vector2i(-16, -16), Vector2i(0, 0), Vector2i(31, 31), Vector2i(16, -16), Vector2i(-16, 16)]:
 		var world := _grid.grid_to_screen(world_cell)

@@ -907,6 +907,9 @@ const IDLE_FPS := 8.0
 ## Feet anchor: px BELOW the cell diamond's center (bottom vertex is
 ## tile_height*0.5 = 16). 0 = dead center; raise/lower to taste.
 const FEET_ANCHOR_DROP := 6.0
+## Height above the feet line the camera centers on. World-space px,
+## so it scales with zoom automatically.
+const CAMERA_FACE_HEIGHT := 40.0
 ## Horizontal nudge (px, positive = right) applied on top of the
 ## auto-measured foot-center correction — same manual-tweak role as
 ## FEET_ANCHOR_DROP but for the sideways axis.
@@ -1255,6 +1258,14 @@ func _update_visual_position() -> void:
 		return
 	position = _screen_position_for_cell(grid_position, elevation)
 	_update_depth()
+
+## World-space offset from the node (cell diamond center) to the
+## camera focus point — the sprite's face, ~CAMERA_FACE_HEIGHT above
+## the feet line. WorldCamera adds this on top of focus_offset.
+func camera_focus_offset() -> Vector2:
+	var anim := visual.animation if visual != null else &""
+	return Vector2(0.0, FEET_ANCHOR_DROP + sprite_bottom_offset \
+		+ _animation_y_offset(anim) - CAMERA_FACE_HEIGHT)
 
 ## Depth is sampled at the feet (bottom of the cell diamond), not the
 ## cell anchor: while walking south the sprite's feet overlap the next
