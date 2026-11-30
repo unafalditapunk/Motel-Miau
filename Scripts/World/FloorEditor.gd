@@ -311,6 +311,7 @@ func _build_hud() -> void:
 	_hud_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_hud_label.add_theme_font_size_override(&"font_size", 10)
 	_hud_label.add_theme_color_override(&"font_color", Color(0.85, 0.95, 1.0, 0.9))
+	PixelUi.apply_font(_hud_label)
 	margin.add_child(_hud_label)
 	_hud_layer.visible = false
 
@@ -348,6 +349,7 @@ func _build_panel() -> void:
 	_panel_id_edit = LineEdit.new()
 	_panel_id_edit.custom_minimum_size = Vector2(120.0, 0.0)
 	_panel_id_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	PixelUi.apply_font(_panel_id_edit)
 	id_row.add_child(_panel_id_edit)
 	var options := VBoxContainer.new()
 	options.add_theme_constant_override(&"separation", 2)
@@ -2071,7 +2073,9 @@ func _draw_grid_lines(cell_range: Rect2i) -> void:
 ## apart, and the room under the cursor shimmers while hovered
 ## (inspection tool only — not while the create tool is active).
 func _draw_room_bounds() -> void:
-	var font := ThemeDB.fallback_font
+	var font := PixelUi.ui_font()
+	if font == null:
+		font = ThemeDB.fallback_font
 	# One spatial lookup per frame instead of scanning every room's
 	# sections for the hover check (inspection tool only).
 	var hovered_room: Room = null
@@ -2396,7 +2400,9 @@ func _draw_portals() -> void:
 	var floor_manager := _floor_manager()
 	if floor_manager == null or floor_manager.active_floor == null:
 		return
-	var font := ThemeDB.fallback_font
+	var font := PixelUi.ui_font()
+	if font == null:
+		font = ThemeDB.fallback_font
 	for portal in floor_manager.active_floor.portals:
 		if portal == null:
 			continue
@@ -2422,7 +2428,9 @@ func _draw_portals() -> void:
 ## cell sprite so it reads at the same scale. alpha < 1 ghosts it.
 func _draw_portal_marker(center: Vector2, _portal: FloorPortal, alpha: float) -> void:
 	_draw_portal_diamond(center, Color(0.62, 0.35, 0.95, alpha))
-	var font := ThemeDB.fallback_font
+	var font := PixelUi.ui_font()
+	if font == null:
+		font = ThemeDB.fallback_font
 	if font != null:
 		draw_string(font, center + Vector2(-6.0, 4.0), "P",
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1.0, 1.0, 1.0, alpha))
@@ -2457,7 +2465,9 @@ func _draw_battle_cells() -> void:
 	var floor_manager := _floor_manager()
 	if floor_manager == null or floor_manager.active_floor == null:
 		return
-	var font := ThemeDB.fallback_font
+	var font := PixelUi.ui_font()
+	if font == null:
+		font = ThemeDB.fallback_font
 	for room in _room_world.get_rooms():
 		if room == null or not is_instance_valid(room):
 			continue
@@ -2530,7 +2540,9 @@ func _draw_selection_preview() -> void:
 	_draw_shape_tiles(preview_sections, Color(1.0, 1.0, 1.0, 0.75), palette)
 	if not has_drag:
 		return
-	var font := ThemeDB.fallback_font
+	var font := PixelUi.ui_font()
+	if font == null:
+		font = ThemeDB.fallback_font
 	if font != null:
 		var center := _grid.grid_to_screen_position(
 			Vector2(drag_rect.position) + Vector2(drag_rect.size) * 0.5, 0.0)

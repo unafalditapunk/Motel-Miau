@@ -352,7 +352,11 @@ func _build() -> void:
 	_result.offset_top = -150.0
 	_result.offset_bottom = -80.0
 	_result.grow_horizontal = Control.GROW_DIRECTION_BOTH
-	PixelUi.style_label(_result, Color(1.0, 0.85, 0.4), 16, true)
+	PixelUi.style_title(_result, Color(1.0, 0.80, 0.25), 24)
+	# Dark outline so the banner reads over any floor at any zoom.
+	_result.add_theme_color_override(&"font_outline_color",
+		Color(0.0, 0.0, 0.0, 0.9))
+	_result.add_theme_constant_override(&"outline_size", 3)
 	_result.visible = false
 	add_child(_result)
 
@@ -372,6 +376,12 @@ func begin() -> void:
 	_toolbar.visible = true
 	_orb.visible = true
 	refresh()
+	# Entering a fight: replay the Leave Combat break clips in
+	# reverse so the orb/hourglass look like they reassemble.
+	_play_break_clip(ORB_BREAK_DIR, _orb.get_global_rect().get_center(),
+		ORB_SIZE, true)
+	_play_break_clip(HG_BREAK_DIR, _hg.get_global_rect().get_center(),
+		HG_SIZE, true)
 
 func hide_ui() -> void:
 	_panel.visible = false
@@ -787,21 +797,10 @@ func _slot_tooltip_text(ability_id: StringName) -> String:
 	# Godot shows make_custom_tooltip's return INSTEAD of tooltip_text;
 	# this stays as a fallback for headless/no-tooltip contexts.
 	var def := AbilityCatalog.ability(ability_id)
-	var parts: Array[String] = [String(def.get("display_name", ability_id))]
-	var damage := int(def.get("damage", 0))
-	if damage > 0:
-		parts.append("Damage: %d" % damage)
-	var ability_range := int(def.get("range", 0))
-	if ability_range > 0:
-		parts.append("Range: %d cell%s" % [ability_range, "s" if ability_range != 1 else ""])
-	if bool(def.get("self_damage", false)):
-		parts.append("Self damage: %d" % int(def["self_damage"]))
-	if bool(def.get("ends_turn", false)):
-		parts.append("Ends your turn")
-	var seconds := manager.action_time_cost(&"ability", ability_id) \
-		if manager != null else float(def.get("time_cost", 0.0))
-	parts.append("Time: %ds" % int(seconds))
-	parts.append(String(def.get("description", "")))
+	var parts: Array[String] = [
+		String(def.get("display_name", ability_id)),
+		_slot_stats_text(def, ability_id),
+		String(def.get("description", ""))]
 	return "\n".join(parts)
 
 ## Custom tooltip control built per hover by AbilitySlotButton.
@@ -810,6 +809,10 @@ func _slot_tooltip_node(ability_id: StringName) -> Control:
 	var panel := PanelContainer.new()
 	panel.add_theme_stylebox_override(&"panel",
 		PixelUi.make_panel_stylebox(Color(0.08, 0.08, 0.13, 0.96)))
+	# Fixed wrap width: the description autowraps inside ~180px of
+	# text area so the box stays a compact rectangle at any viewport
+	# height instead of stretching with the window.
+	panel.custom_minimum_size = Vector2(196.0, 0.0)
 	var margin := MarginContainer.new()
 	for side in [&"margin_left", &"margin_right", &"margin_top", &"margin_bottom"]:
 		margin.add_theme_constant_override(side, 5)
@@ -823,32 +826,50 @@ func _slot_tooltip_node(ability_id: StringName) -> Control:
 	PixelUi.style_label(name_label, PixelUi.TEXT_COLOR, 10, true)
 	vbox.add_child(name_label)
 
-	var damage := int(def.get("damage", 0))
-	if damage > 0:
-		_add_tooltip_line(vbox, "Damage: %d" % damage)
-	var ability_range := int(def.get("range", 0))
-	if ability_range > 0:
-		_add_tooltip_line(vbox, "Range: %d cell%s" % [
-			ability_range, "s" if ability_range != 1 else ""])
-	if bool(def.get("self_damage", false)):
-		_add_tooltip_line(vbox, "Self damage: %d" % int(def["self_damage"]))
-	if bool(def.get("ends_turn", false)):
-		_add_tooltip_line(vbox, "Ends your turn")
-	var seconds := manager.action_time_cost(&"ability", ability_id) \
-		if manager != null else float(def.get("time_cost", 0.0))
-	_add_tooltip_line(vbox, "Time: %ds" % int(seconds))
+	# One compact stats row keeps the tooltip short and rectangular
+	# instead of a tall list of fields.
+	_add_tooltip_line(vbox, _slot_stats_text(def, ability_id),
+		Color(0.62, 0.68, 0.85))
 	var desc := String(def.get("description", ""))
 	if desc != "":
-		_add_tooltip_line(vbox, desc, PixelUi.TEXT_DIM)
+		var desc_label := Label.new()
+		desc_label.text = desc
+		desc_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		# Explicit wrap width ON the label — autowrap labels don't
+		# reliably inherit the container's width, which left a tall
+		# empty band inside the tooltip.
+		desc_label.custom_minimum_size = Vector2(180.0, 0.0)
+		PixelUi.style_label(desc_label, PixelUi.TEXT_DIM, 8)
+		vbox.add_child(desc_label)
 	_add_tooltip_line(vbox, _slot_usability_text(ability_id),
 		Color(0.55, 0.9, 0.55) if _slot_usable_now(ability_id) else Color(1.0, 0.6, 0.5))
 	return panel
+
+## Compact one-line stat summary for the slot tooltip:
+## "DMG 2 · RNG 1 · SELF 4 · ENDS TURN · 2s" — only non-zero parts.
+func _slot_stats_text(def: Dictionary, ability_id: StringName) -> String:
+	var parts: Array[String] = []
+	var damage := int(def.get("damage", 0))
+	if damage > 0:
+		parts.append("DMG %d" % damage)
+	var ability_range := int(def.get("range", 0))
+	if ability_range > 0:
+		parts.append("RNG %d" % ability_range)
+	if bool(def.get("self_damage", false)):
+		parts.append("SELF %d" % int(def["self_damage"]))
+	if bool(def.get("ends_turn", false)):
+		parts.append("ENDS TURN")
+	var seconds := manager.action_time_cost(&"ability", ability_id) \
+		if manager != null else float(def.get("time_cost", 0.0))
+	parts.append("%ds" % int(seconds))
+	return " · ".join(parts)
 
 func _add_tooltip_line(vbox: VBoxContainer, text: String,
 		color: Color = PixelUi.TEXT_COLOR) -> void:
 	var label := Label.new()
 	label.text = text
-	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	# No autowrap: an unconstrained wrap label reports a tall min
+	# height and inflates the whole tooltip.
 	PixelUi.style_label(label, color, 8)
 	vbox.add_child(label)
 
@@ -991,27 +1012,63 @@ func show_result(text: String) -> void:
 	_panel.visible = false
 	_toolbar.visible = false
 	_orb.visible = false
-	_play_leave_combat(ORB_BREAK_DIR, orb_center, ORB_SIZE)
-	_play_leave_combat(HG_BREAK_DIR, hg_center, HG_SIZE)
+	_play_break_clip(ORB_BREAK_DIR, orb_center, ORB_SIZE)
+	_play_break_clip(HG_BREAK_DIR, hg_center, HG_SIZE)
 	_result.text = text
+	if text == "Victory!" and manager != null \
+			and manager.player != null \
+			and is_instance_valid(manager.player):
+		# Victory floats above the player's head — world pos through
+		# the canvas transform lands it at the same screen spot the
+		# TurnCountdown digits use, at any zoom.
+		var head := get_viewport().get_canvas_transform() \
+			* (manager.player.position \
+				+ Vector2(0.0, -TurnCountdown.HEAD_LIFT))
+		_result.anchor_left = 0.0
+		_result.anchor_right = 0.0
+		_result.anchor_top = 0.0
+		_result.anchor_bottom = 0.0
+		_result.offset_left = head.x - 160.0
+		_result.offset_right = head.x + 160.0
+		_result.offset_top = head.y - 32.0
+		_result.offset_bottom = head.y + 14.0
+		_result.grow_horizontal = Control.GROW_DIRECTION_BOTH
+		_result.grow_vertical = Control.GROW_DIRECTION_BOTH
+	else:
+		# Defeat (or no player to anchor to): default bottom-center.
+		_result.anchor_left = 0.5
+		_result.anchor_right = 0.5
+		_result.anchor_top = 1.0
+		_result.anchor_bottom = 1.0
+		_result.offset_left = -160.0
+		_result.offset_right = 160.0
+		_result.offset_top = -150.0
+		_result.offset_bottom = -80.0
+		_result.grow_horizontal = Control.GROW_DIRECTION_BOTH
+		_result.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	_result.visible = true
 	_result_left = RESULT_SECONDS
 
-## Plays a Leave Combat break clip once, centered on `center` and
-## scaled so the 64px art matches the widget's on-screen height.
-## Self-frees when the clip finishes; missing art is a silent no-op
-## (headless-safe, same exists() guard style as the other loaders).
-func _play_leave_combat(dir: String, center: Vector2,
-		display_size: float) -> void:
+## Plays a widget break clip once, centered on `center` and scaled
+## so the 64px art matches the widget's on-screen height. reverse
+## flips the frame order — used at encounter START to replay the
+## smash backwards as a reassemble. Self-frees when done; missing
+## art is a silent no-op (headless-safe exists() guard).
+func _play_break_clip(dir: String, center: Vector2,
+		display_size: float, reverse := false) -> void:
 	var frames := SpriteFrames.new()
 	frames.add_animation(&"leave")
+	var paths: Array[String] = []
 	var i := 1
 	while ResourceLoader.exists("%s%03d-frame-%03d.png" % [dir, i, i]):
-		frames.add_frame(&"leave",
-			load("%s%03d-frame-%03d.png" % [dir, i, i]))
+		paths.append("%s%03d-frame-%03d.png" % [dir, i, i])
 		i += 1
-	if frames.get_frame_count(&"leave") == 0:
+	if paths.is_empty():
 		return
+	if reverse:
+		paths.reverse()
+	for path in paths:
+		frames.add_frame(&"leave", load(path))
 	frames.set_animation_speed(&"leave", BREAK_FPS)
 	frames.set_animation_loop(&"leave", false)
 	var sprite := AnimatedSprite2D.new()

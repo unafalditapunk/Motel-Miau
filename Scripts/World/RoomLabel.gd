@@ -5,7 +5,9 @@ var color := Color(1.0, 1.0, 1.0, 0.85)
 var font_size := 12
 
 func _draw() -> void:
-	var font := ThemeDB.fallback_font
+	var font := PixelUi.ui_font()
+	if font == null:
+		font = ThemeDB.fallback_font
 	if font == null or text.is_empty():
 		return
 	var label_position := Vector2(-12.0, -4.0)

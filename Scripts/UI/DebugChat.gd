@@ -287,6 +287,7 @@ func _build_ui() -> void:
 	_line.placeholder_text = "Enter command..."
 	_line.add_theme_color_override(&"font_color", PixelUi.TEXT_COLOR)
 	_line.add_theme_color_override(&"font_placeholder_color", PixelUi.TEXT_DIM)
+	PixelUi.apply_font(_line)
 	_line.add_theme_stylebox_override(&"normal",
 		PixelUi.make_panel_stylebox(Color(0.07, 0.07, 0.11, 0.9),
 			Color(0.4, 0.38, 0.5, 0.9)))

@@ -92,7 +92,9 @@ func _cell_border_color(cell: RoomCell) -> Color:
 	return Color(1.0, 1.0, 1.0, 0.55)
 
 func _draw_coordinate_label(center: Vector2, coordinates: Vector2i) -> void:
-	var font := ThemeDB.fallback_font
+	var font := PixelUi.ui_font()
+	if font == null:
+		font = ThemeDB.fallback_font
 	if font == null:
 		return
 	var label := str(coordinates.x) + "," + str(coordinates.y)

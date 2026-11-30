@@ -14,6 +14,52 @@ const TEXT_DIM := Color(0.95, 0.92, 0.85, 0.55)
 
 const PLACEHOLDER_SIZE := 16
 
+# ------------------------------------------------------------------
+# Fonts — two families, both OPTIONAL (files may not exist yet):
+#   PixelifySans-* = functional UI font (labels, buttons)
+#   Jacquard12-*   = branding/display font (titles only, opt-in via
+#                    style_title — never body text or buttons)
+# Everything falls back to the theme default when a file is absent.
+# ------------------------------------------------------------------
+const FONT_DIR := "res://Assets/UI/Fonts/"
+static var _fonts_scanned := false
+static var _ui_font_path := ""
+static var _title_font_path := ""
+static var _ui_font: Font = null
+static var _title_font: Font = null
+
+static func _scan_fonts() -> void:
+	if _fonts_scanned:
+		return
+	_fonts_scanned = true
+	var dir := DirAccess.open(FONT_DIR)
+	if dir == null:
+		return
+	for file_name in dir.get_files():
+		var lower := file_name.to_lower()
+		if not (lower.ends_with(".ttf") or lower.ends_with(".otf")):
+			continue
+		if _ui_font_path == "" and lower.begins_with("pixelifysans"):
+			_ui_font_path = FONT_DIR + file_name
+		elif _title_font_path == "" and lower.begins_with("jacquard"):
+			_title_font_path = FONT_DIR + file_name
+
+## Functional UI font, or null when no PixelifySans file exists —
+## callers fall back to the theme default in that case.
+static func ui_font() -> Font:
+	_scan_fonts()
+	if _ui_font == null and _ui_font_path != "":
+		_ui_font = load(_ui_font_path) as Font
+	return _ui_font
+
+## Branding/display font for titles and headers, or null. Panels
+## opt in via style_title(); body text keeps ui_font().
+static func title_font() -> Font:
+	_scan_fonts()
+	if _title_font == null and _title_font_path != "":
+		_title_font = load(_title_font_path) as Font
+	return _title_font
+
 static func make_panel_stylebox(bg := PANEL_BG, border := PANEL_BORDER, border_width := 1) -> StyleBoxFlat:
 	var style := StyleBoxFlat.new()
 	style.bg_color = bg
@@ -41,6 +87,9 @@ static func style_button(button: Button, small_font := false) -> void:
 	button.add_theme_color_override(&"font_pressed_color", Color(0.15, 0.12, 0.08))
 	button.add_theme_color_override(&"font_disabled_color", TEXT_DIM)
 	button.add_theme_constant_override(&"h_separation", 4)
+	var font := ui_font()
+	if font != null:
+		button.add_theme_font_override(&"font", font)
 	if small_font:
 		button.add_theme_font_size_override(&"font_size", 10)
 
@@ -60,8 +109,29 @@ static func make_button_stylebox(bg: Color, border: Color) -> StyleBoxFlat:
 static func style_label(label: Label, color := TEXT_COLOR, font_size := 10, centered := false) -> void:
 	label.add_theme_color_override(&"font_color", color)
 	label.add_theme_font_size_override(&"font_size", font_size)
+	var font := ui_font()
+	if font != null:
+		label.add_theme_font_override(&"font", font)
 	if centered:
 		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+
+## Branding/title label: Jacquard12 when present, else the functional
+## font. For headers, floor/room titles, and end screens ONLY —
+## never body text, tooltips, or buttons.
+static func style_title(label: Label, color := TEXT_COLOR, font_size := 16,
+		centered := true) -> void:
+	style_label(label, color, font_size, centered)
+	var font := title_font()
+	if font != null:
+		label.add_theme_font_override(&"font", font)
+
+## Applies the functional font to text controls that don't go
+## through style_label/style_button (LineEdit etc.). No-op when the
+## font file is absent.
+static func apply_font(control: Control) -> void:
+	var font := ui_font()
+	if font != null:
+		control.add_theme_font_override(&"font", font)
 
 ## Deterministic placeholder icon used until final UI artwork exists.
 ## Returns a 16x16 pixel-art-style swatch tinted per definition.

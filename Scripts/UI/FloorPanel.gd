@@ -200,7 +200,9 @@ func _make_floor_row(manager: FloorManager, floor_def: Floor) -> Control:
 	var is_active := manager.active_floor != null and manager.active_floor.floor_id == floor_def.floor_id
 	var name_label := Label.new()
 	name_label.text = floor_def.display_name if not floor_def.display_name.is_empty() else String(floor_def.floor_id)
-	PixelUi.style_label(name_label, PixelUi.TEXT_COLOR.lightened(0.15) if is_active else PixelUi.TEXT_COLOR, 11)
+	PixelUi.style_title(name_label,
+		PixelUi.TEXT_COLOR.lightened(0.15) if is_active else PixelUi.TEXT_COLOR,
+		12, false)
 	info.add_child(name_label)
 
 	var badges: Array[String] = []
@@ -369,6 +371,7 @@ func _make_line_edit(placeholder: String) -> LineEdit:
 	edit.add_theme_color_override(&"font_color", PixelUi.TEXT_COLOR)
 	edit.add_theme_color_override(&"font_placeholder_color", PixelUi.TEXT_DIM)
 	edit.add_theme_color_override(&"caret_color", PixelUi.TEXT_COLOR)
+	PixelUi.apply_font(edit)
 	edit.add_theme_stylebox_override(&"normal",
 		PixelUi.make_panel_stylebox(Color(0.05, 0.05, 0.1, 0.9), PixelUi.BUTTON_BORDER))
 	edit.add_theme_stylebox_override(&"focus",
@@ -409,7 +412,7 @@ func _build_ui() -> void:
 
 	var title := Label.new()
 	title.text = "Floors"
-	PixelUi.style_label(title, PixelUi.TEXT_COLOR, 12, true)
+	PixelUi.style_title(title, PixelUi.TEXT_COLOR, 14)
 	vbox.add_child(title)
 
 	var hint := Label.new()

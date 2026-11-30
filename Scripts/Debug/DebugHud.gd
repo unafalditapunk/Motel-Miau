@@ -38,6 +38,7 @@ func _ready() -> void:
 	_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_label.add_theme_font_size_override(&"font_size", 14)
 	_label.add_theme_color_override(&"font_color", Color(0.9, 1.0, 0.9, 0.95))
+	PixelUi.apply_font(_label)
 	_label.add_theme_constant_override(&"line_spacing", 2)
 	panel.add_child(_label)
 

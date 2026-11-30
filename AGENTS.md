@@ -331,6 +331,29 @@ Turn-based combat lives in `Scripts/Combat/`:
   world input via `DebugChat.any_open` (checked by Player,
   BlockPlacementController, and CombatManager._modal_open).
 
+## UI fonts
+
+Two OPTIONAL pixel fonts live in `Assets/UI/Fonts/` — both loaded
+defensively by `PixelUi` (static, cached, scanned once via
+DirAccess); missing files fall back to the theme default so nothing
+breaks:
+
+- **PixelifySans-*.ttf/.otf = functional font.** Applied automatically
+  by `PixelUi.style_label`/`style_button` (covers CombatUI, all
+  panels, tooltips) and `PixelUi.apply_font` for LineEdits
+  (DebugChat, FloorPanel, FloorEditor) and world-space `RoomLabel`
+  draw_string also prefer `PixelUi.ui_font()`. `CombatVfx.FloatText`
+  deliberately stays on `ThemeDB.fallback_font` — the drowsiness Z's
+  read wrong in Pixelify.
+  Sizes stay at the existing 8-10px — bump +1-2px per label if a
+  font renders too small (pixel fonts need more px than vector).
+- **Jacquard12-*.ttf/.otf = branding/display font.** Titles and
+  headers ONLY via `PixelUi.style_title(label, color, size,
+  centered)` — currently used by the CombatUI victory/defeat banner
+  and FloorPanel's "Floors" header + floor names. Never body text,
+  tooltips, or buttons. New title surfaces (floor-entry banner,
+  game-over screen, motel sign) should opt in with style_title.
+
 ## Multiplayer quick start
 
 Multiplayer exists only when launch args request it (everything after
