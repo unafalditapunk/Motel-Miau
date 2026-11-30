@@ -11,12 +11,14 @@ extends CanvasLayer
 ##
 ## Hotbar: one square slot per EQUIPPED ability (order = the
 ## skillset's available list). Number keys 1-9 and left-click select
-## a slot; ranged abilities arm ATTACK-mode targeting, self/no-range
-## abilities (Somnolencia) resolve immediately. The selected slot
-## keeps its highlight until another selection, a successful
-## resolution, or Escape cancels targeting.
+## a slot; EVERY ability arms a targeting mode — ATTACK for enemy
+## targets (valid cells get the enemy tile), ALLY for self/no-range
+## abilities like Somnolencia (the player's cell gets the ally
+## tile). Pressing the armed slot again or clicking a marked target
+## resolves the cast. The selected slot keeps its highlight until
+## another selection, a successful resolution, or Escape cancels.
 
-enum TargetMode { IDLE, ATTACK }
+enum TargetMode { IDLE, ATTACK, ALLY }
 
 ## Hotbar slot button: a plain Button plus the ability it fronts, so
 ## the custom tooltip override can build the structured hover panel.
@@ -414,9 +416,9 @@ func set_status(text: String) -> void:
 
 func set_target_mode(mode: TargetMode) -> void:
 	target_mode = mode
-	# Only ATTACK-mode click targeting keeps an armed ability; IDLE
-	# releases it so the slot highlight clears.
-	if mode != TargetMode.ATTACK:
+	# Only leaving targeting entirely releases the armed ability;
+	# switching ATTACK <-> ALLY keeps it.
+	if mode == TargetMode.IDLE:
 		armed_ability = &""
 	refresh()
 
@@ -705,8 +707,9 @@ func _on_slot_pressed(ability_id: StringName) -> void:
 	_activate_slot(ability_id)
 
 ## Shared slot activation for clicks and number keys: hard-unusable
-## states surface a reason; usable abilities arm targeting or resolve
-## immediately (self/no-range), exactly like the old button row.
+## states surface a reason; pressing the ALREADY-armed slot again
+## confirms the cast (self -> player, enemy -> target nearest the
+## cursor); anything else arms its targeting mode.
 func _activate_slot(ability_id: StringName) -> void:
 	if manager == null:
 		return
@@ -714,14 +717,13 @@ func _activate_slot(ability_id: StringName) -> void:
 	if reason != &"":
 		set_status(format_reason(reason))
 		return
+	if armed_ability == ability_id and target_mode != TargetMode.IDLE:
+		manager.confirm_armed_ability()
+		return
 	var def := AbilityCatalog.ability(ability_id)
-	var ability_range := int(def.get("range", 0))
-	if ability_range <= 0 or bool(def.get("ends_turn", false)) \
-			or StringName(def.get("kind", &"")) == &"passive":
-		# Self/no-target abilities resolve immediately.
-		manager.player_use_ability(ability_id)
-	else:
-		manager.select_ability_mode(ability_id)
+	if StringName(def.get("kind", &"")) == &"passive":
+		return
+	manager.select_ability_mode(ability_id)
 
 ## Drowsiness bonus + Hope counter — the encounter's visible temp
 ## effects. Empty when the player has no skillset.

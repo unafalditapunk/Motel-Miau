@@ -91,7 +91,15 @@ Turn-based combat lives in `Scripts/Combat/`:
   structured custom tooltip; Esc cancels targeting; the armed slot
   keeps its highlight until another pick or a successful use) plus
   a compact info panel TOP-CENTER (round/turn/HP, End Turn,
-  status, Somnolencia/Esperanza effects). Space also ends the turn
+  status, Somnolencia/Esperanza effects). Abilities are TWO-STEP:
+  press/click arms a targeting mode — ATTACK for enemy abilities
+  (range>0; only VALID targets — alive, in range, LOS — get the
+  `enemy_target_cell_tile` marker via `_armed_valid_targets`, and
+  clicking one resolves) or ALLY for self/no-range abilities like
+  Somnolencia (range 0; the player's cell gets `ally_target_cell_tile`
+  and clicking it or re-pressing the slot/number key casts via
+  `CombatManager.confirm_armed_ability`). IDLE-mode hovering an enemy
+  also shows the enemy tile on its cell. Space also ends the turn
   (`_handle_hotbar_key` -> `player_end_turn`; buttons are FOCUS_NONE
   so Space can't be eaten by ui_accept). Two standalone corner
   widgets mirror each other: the health ORB bottom-left

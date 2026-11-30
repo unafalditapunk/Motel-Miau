@@ -34,6 +34,17 @@ const MOVE_TIME_PER_CELL := 1.0
 ## cosmetic — they never feed back into combat rules.
 const WALKABLE_TILE_PATH := "res://Assets/Sprites/Combat/Tiles/valid_walkable_cell_tile.png"
 const PATH_TILE_PATH := "res://Assets/Sprites/Combat/Tiles/preview_walkable_path_cell_tile.png"
+## Ability-targeting cell tiles: enemy_target marks every VALID target
+## of the armed attack ability (in range + LOS), ally_target marks the
+## player's own cell for self/no-range abilities like Somnolencia.
+const ENEMY_TARGET_TILE_PATH := "res://Assets/Sprites/Combat/Tiles/enemy_target_cell_tile.png"
+const ALLY_TARGET_TILE_PATH := "res://Assets/Sprites/Combat/Tiles/ally_target_cell_tile.png"
+## Walkable-cell markers shown for the ENEMY under the cursor — the
+## foe-side mirror of the player's own-cell hover.
+const ENEMY_PATH_TILE_PATH := "res://Assets/Sprites/Combat/Tiles/enemy_preview_walkable_path_cell_tile.png"
+## Chebyshev distance from the hovered cell to an enemy that still
+## counts as "hovering the enemy" — sprites are ~2 cells tall, so the
+## cursor can sit a cell or two above the foe's logical cell.
 ## Delay before the prototype enemy acts, so the player can read the
 ## turn change. Tests raise this and drive enemy_take_turn() directly.
 var enemy_turn_delay := 0.45
@@ -123,6 +134,9 @@ var _player_anim_was_busy := false
 var _hover_sig := ""
 var _walkable_tile: Texture2D
 var _path_tile: Texture2D
+var _enemy_target_tile: Texture2D
+var _ally_target_tile: Texture2D
+var _enemy_path_tile: Texture2D
 ## Ambient wander state. wander_enabled is only set by
 ## spawn_prototype_enemy (the real game path) so test fixtures that
 ## call spawn_enemy_at directly never move on their own.
@@ -148,6 +162,9 @@ func _ready() -> void:
 	add_child(highlights)
 	_walkable_tile = _load_tile(WALKABLE_TILE_PATH)
 	_path_tile = _load_tile(PATH_TILE_PATH)
+	_enemy_target_tile = _load_tile(ENEMY_TARGET_TILE_PATH)
+	_ally_target_tile = _load_tile(ALLY_TARGET_TILE_PATH)
+	_enemy_path_tile = _load_tile(ENEMY_PATH_TILE_PATH)
 	vfx = CombatVfx.new()
 	vfx.name = "CombatVfx"
 	add_child(vfx)
@@ -1212,6 +1229,7 @@ func _display_reachable() -> Dictionary:
 
 func select_attack_mode() -> void:
 	if player_turn_active() and ui != null:
+		ui.armed_ability = &""
 		ui.set_target_mode(CombatUI.TargetMode.ATTACK)
 
 func player_end_turn() -> void:
@@ -1251,19 +1269,27 @@ func handle_world_click(world_cell: Vector2i) -> bool:
 				player_move_to(world_cell)
 				return true
 			return false
+		CombatUI.TargetMode.ALLY:
+			# Self/no-range ability armed: the player's own cell is the
+			# only valid target — the click just has to land on or next
+			# to it (sprite bodies are taller than their cell).
+			if CombatGrid.get_distance(world_cell, _player_world_cell()) <= 1:
+				var ally_result := player_use_ability(ui.armed_ability, PLAYER_ID)
+				if bool(ally_result.get("ok", false)):
+					ui.set_target_mode(CombatUI.TargetMode.IDLE)
+			else:
+				ui.set_status(ui.format_reason(&"invalid_target"))
+			return true
 		CombatUI.TargetMode.ATTACK:
-			# The sprite is taller than its cell, so clicks on an
-			# enemy's body land on neighbouring cells — accept the
-			# foe nearest the click when it sits within the armed
-			# ability's range of the click cell.
-			var ability_range := _armed_ability_range()
-			var target := _enemy_at_click(world_cell, ability_range)
+			# Only genuinely valid targets resolve — the same set the
+			# enemy tiles mark (alive, enemy team, in range, LOS).
+			# The sprite is taller than its cell, so the foe nearest
+			# the click wins when it sits within the armed range.
+			var target := _valid_target_at_click(world_cell)
 			if target != null:
-				# The pre-check only proves the CLICK landed near a
-				# foe; the resolver still validates actor->target
-				# range/LOS. A failed use keeps the ability armed so
-				# the player can pick another target — the status
-				# line already carries the reason.
+				# A failed use keeps the ability armed so the player
+				# can pick another target — the status line already
+				# carries the reason.
 				var result: Dictionary
 				if ui.armed_ability != &"":
 					result = player_use_ability(ui.armed_ability, target.id)
@@ -1275,6 +1301,19 @@ func handle_world_click(world_cell: Vector2i) -> bool:
 				ui.set_status("Select an enemy.")
 			return true
 	return false
+
+## Living enemy combatant nearest to a clicked world cell among the
+## currently valid targets, or null. Same click->target proxy as the
+## old _enemy_at_click but restricted to cells the tiles advertise.
+func _valid_target_at_click(world_cell: Vector2i) -> Combatant:
+	var best: Combatant = null
+	var best_dist := _armed_ability_range() + 1
+	for c in _armed_valid_targets():
+		var dist := CombatGrid.get_distance(world_cell, c.cell)
+		if dist < best_dist:
+			best_dist = dist
+			best = c
+	return best
 
 ## Living enemy combatant nearest to a clicked world cell, or null
 ## when the nearest foe is farther than max_dist (Chebyshev). This is
@@ -1376,12 +1415,97 @@ func player_ability_ids() -> Array:
 			ids.append(ability_id)
 	return ids
 
-## Arms an ability for click targeting. Self/no-range abilities are
-## used immediately by the UI instead of arming.
+## Arms an ability for click targeting. Enemy-targeting abilities
+## (range > 0) enter ATTACK mode — valid targets get the enemy tile;
+## self/no-range abilities (Somnolencia) enter ALLY mode and mark the
+## player's own cell instead.
 func select_ability_mode(ability_id: StringName) -> void:
-	if player_turn_active() and ui != null:
-		ui.armed_ability = ability_id
-		ui.set_target_mode(CombatUI.TargetMode.ATTACK)
+	if not player_turn_active() or ui == null:
+		return
+	ui.armed_ability = ability_id
+	var mode := CombatUI.TargetMode.ATTACK
+	if _armed_ability_self_target():
+		mode = CombatUI.TargetMode.ALLY
+	ui.set_target_mode(mode)
+
+## Second activation of the armed ability (slot re-press / same
+## number key): self abilities resolve on the player; enemy abilities
+## resolve on the valid target nearest the cursor — the same set the
+## target tiles mark, so button-only play works without aiming.
+func confirm_armed_ability() -> Dictionary:
+	if ui == null or ui.armed_ability == &"":
+		return {"ok": false, "reason": &"not_active"}
+	var ability_id := ui.armed_ability
+	if _armed_ability_self_target():
+		return player_use_ability(ability_id, PLAYER_ID)
+	var targets := _armed_valid_targets()
+	if targets.is_empty():
+		ui.set_status(ui.format_reason(&"invalid_target"))
+		return {"ok": false, "reason": &"invalid_target"}
+	var hover := ui.world_cell_at_mouse()
+	var best: Combatant = targets[0]
+	var best_dist := CombatGrid.get_distance(hover, best.cell)
+	for c in targets:
+		var dist := CombatGrid.get_distance(hover, c.cell)
+		if dist < best_dist:
+			best_dist = dist
+			best = c
+	return player_use_ability(ability_id, best.id)
+
+## True when the armed ability targets the caster (range 0 — the
+## resolver ignores the target argument for these anyway).
+func _armed_ability_self_target() -> bool:
+	if ui == null or ui.armed_ability == &"":
+		return false
+	return int(AbilityCatalog.ability(ui.armed_ability).get("range", 0)) <= 0
+
+## Living enemies that are legal targets for the armed ability — or
+## the basic attack when armed_ability == &"" (range 1 + LOS). Mirrors
+## the resolver's range/LOS checks so the target tiles only mark
+## cells that can actually resolve.
+func _armed_valid_targets() -> Array[Combatant]:
+	var result: Array[Combatant] = []
+	if session == null:
+		return result
+	for c in session.combatants:
+		if _is_valid_target(c):
+			result.append(c)
+	return result
+
+## Single-combatant validity check against the armed ability's
+## range/LOS rules (basic attack = range 1 + LOS when nothing armed).
+func _is_valid_target(c: Combatant) -> bool:
+	if c.team != ENEMY_TEAM or not c.is_alive() \
+			or _player_combatant == null or combat_grid == null:
+		return false
+	var max_range := 1
+	var need_los := true
+	if ui != null and ui.armed_ability != &"":
+		var def := AbilityCatalog.ability(ui.armed_ability)
+		max_range = int(def.get("range", 1))
+		need_los = bool(def.get("needs_los", false))
+	var dist := CombatGrid.get_distance(_player_combatant.cell, c.cell)
+	if dist < 1 or dist > max_range:
+		return false
+	if need_los and not combat_grid.has_line_of_sight(
+			_player_combatant.cell, _player_combatant.elevation,
+			_player_combatant.height, c.cell, c.elevation, c.height):
+		return false
+	return true
+
+## Cells the given enemy combatant could move to right now — the
+## same CombatGrid BFS the player's own-cell hover uses, run from
+## the foe with ITS movement stats and the session occupancy set.
+func _enemy_reachable(foe: Combatant) -> Array:
+	var result: Array = []
+	if foe == null or combat_grid == null or session == null:
+		return result
+	var cells := combat_grid.get_reachable_cells(foe.cell, foe.elevation,
+		foe.move_budget, foe.height, foe.max_step_height,
+		_blocked_for(foe.id))
+	for cell in cells:
+		result.append(cell)
+	return result
 
 ## Executes an equipped ability against an enemy combatant (the
 ## prototype has no ally targeting). target_id defaults to the first
@@ -1540,7 +1664,11 @@ func _cell_canvas_pos(world_cell: Vector2i) -> Vector2:
 ## - On the player's turn, hovering a reachable cell lays the path
 ##   tiles along the route the walk animation will take; hovering an
 ##   unreachable cell shows nothing.
-## - ATTACK-mode targeting keeps its enemy marker instead.
+## - IDLE hovering an enemy's exact cell marks it with the enemy
+##   target tile AND lays its reachable cells with the enemy path
+##   tile — the foe-side mirror of the player's own-cell hover.
+## - ATTACK mode marks only VALID targets of the armed ability;
+##   ALLY mode marks the player's own cell.
 ## Runs every frame but early-outs on _hover_sig so the sprite
 ## rebuild inside set_markers/set_preview only happens on change.
 func _update_move_hover() -> void:
@@ -1571,28 +1699,59 @@ func _update_move_hover_at(hover_cell: Vector2i) -> void:
 		and not _insufficient_time(MOVE_TIME_PER_CELL)
 	# Reachable cells are only needed for the avatar-hover markers or
 	# a player-turn path preview — skip the BFS otherwise.
-	var need_reach := can_move and (hovering_avatar or my_turn)
+	var need_reach := can_move and ui.target_mode == CombatUI.TargetMode.IDLE \
+		and (hovering_avatar or my_turn)
 	var reachable := _display_reachable() if need_reach else {}
-	var sig := "%s|%s|%s|%s|%s" % [str(hover_cell), str(player_cell),
-		str(ui.target_mode), str(my_turn), str(reachable.keys())]
+	# Valid targets + living-enemy cells feed the signature: the
+	# player can WASD-step while a targeting mode is armed and foes
+	# shift on their turns, so position-dependent markers must
+	# invalidate even when the hover cell itself hasn't moved.
+	var attack_targets: Array[Combatant] = []
+	var foe_sig := ""
+	for c in session.combatants:
+		if c.team != ENEMY_TEAM or not c.is_alive():
+			continue
+		foe_sig += "%s@%s;" % [c.id, c.cell]
+		if ui.target_mode == CombatUI.TargetMode.ATTACK \
+				and _is_valid_target(c):
+			attack_targets.append(c)
+	var sig := "%s|%s|%s|%s|%s|%s" % [str(hover_cell), str(player_cell),
+		str(ui.target_mode), str(ui.armed_ability), str(my_turn),
+		foe_sig + str(reachable.keys())]
 	if sig == _hover_sig:
 		return
 	_hover_sig = sig
 	var markers: Array = []
-	if hovering_avatar and not reachable.is_empty():
+	if ui.target_mode == CombatUI.TargetMode.ALLY:
+		# Self/no-range ability armed: the player's own cell is the
+		# only valid target — mark it with the ally tile.
+		markers.append(_cell_marker(player_cell, _ally_target_tile,
+			Color(0.4, 0.7, 1.0, 0.4)))
+	elif ui.target_mode == CombatUI.TargetMode.ATTACK:
+		# Only genuinely valid targets get the enemy tile — the same
+		# set _valid_target_at_click resolves.
+		for c in attack_targets:
+			markers.append(_cell_marker(c.cell, _enemy_target_tile,
+				Color(0.95, 0.3, 0.3, 0.4)))
+	elif hovering_avatar and not reachable.is_empty():
 		for cell in reachable:
 			markers.append(_cell_marker(cell, _walkable_tile,
 				Color(0.3, 0.9, 0.4, 0.28)))
-	elif ui.target_mode == CombatUI.TargetMode.ATTACK:
-		if _enemy_combatant != null:
-			for foe_combatant in enemy_combatants():
-				markers.append({
-					"pos": _cell_canvas_pos(foe_combatant.cell),
-					"color": Color(0.95, 0.3, 0.3, 0.35),
-				})
+	else:
+		# IDLE: hovering an enemy's exact cell marks it AND lays
+		# every cell it could move to — the foe-side mirror of
+		# the player's own-cell hover.
+		var hovered_enemy := _enemy_at_click(hover_cell, 0)
+		if hovered_enemy != null:
+			markers.append(_cell_marker(hovered_enemy.cell,
+				_enemy_target_tile, Color(1.0, 1.0, 1.0, 0.55)))
+			for cell in _enemy_reachable(hovered_enemy):
+				markers.append(_cell_marker(cell, _enemy_path_tile,
+					Color(1, 1, 1, 0)))
 	highlights.set_markers(markers)
 	var preview: Array = []
-	if my_turn and can_move and reachable.has(hover_cell) \
+	if ui.target_mode == CombatUI.TargetMode.IDLE and my_turn \
+			and can_move and reachable.has(hover_cell) \
 			and _path_tile != null:
 		var path := _path_for_dest(hover_cell)
 		# Skip index 0 — that's the player's own cell.

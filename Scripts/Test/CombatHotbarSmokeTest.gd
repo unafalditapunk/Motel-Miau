@@ -2,9 +2,9 @@ extends SceneTree
 
 ## CombatHotbar smoke test: drives a real Player + CombatManager +
 ## CharacterProgression through the new hotbar UI — slot building,
-## number-key selection, click activation, armed targeting, immediate
-## self-abilities (Somnolencia), Escape cancel, unavailable-state
-## reasons, and teardown hiding the hotbar.
+## number-key selection, two-step targeting (arm -> confirm via
+## re-press or target click), enemy/ally target tiles, Escape cancel,
+## unavailable-state reasons, and teardown hiding the hotbar.
 ##
 ## Same deterministic 8x8 room fixture as CombatEncounterSmokeTest
 ## (world = local + (50,50)); player local (3,4), enemy local (5,5)
@@ -156,6 +156,7 @@ func _run_checks() -> void:
 	_test_bonus_damage_via_hotbar()
 	_test_ability_time_costs()
 	_test_unavailable_reason()
+	_test_target_tiles()
 	_test_victory_hides_hotbar()
 
 # ------------------------------------------------------------------
@@ -242,9 +243,19 @@ func _test_escape_cancels() -> void:
 func _test_drowsiness_key() -> void:
 	var ui := _ui()
 	var session := _manager.session
-	# KEY_3 is Somnolencia: self/no-range -> resolves immediately,
-	# ends the turn, grants the +2 bonus. Its catalog cost is 1s.
+	# KEY_3 is Somnolencia: self/no-range -> arms ALLY targeting and
+	# marks the player's cell; a second press (or a click on the
+	# player) resolves it — ends the turn, grants the +2 bonus.
+	# Its catalog cost is 1s.
 	var t_before: float = _manager.turn_time_left
+	ui._unhandled_input(_key(KEY_3))
+	_expect(ui.armed_ability == &"drowsiness",
+		"drowsiness should arm, got %s" % ui.armed_ability)
+	_expect(ui.target_mode == CombatUI.TargetMode.ALLY,
+		"self ability should enter ALLY mode, got %s" % ui.target_mode)
+	_expect(is_equal_approx(_manager.turn_time_left, t_before),
+		"arming must not consume time")
+	# Button-confirm: pressing the same key again casts on the player.
 	ui._unhandled_input(_key(KEY_3))
 	var pc := _manager.player_combatant()
 	_expect(is_equal_approx(_manager.turn_time_left, t_before - 1.0),
@@ -393,6 +404,64 @@ func _test_unavailable_reason() -> void:
 		"unusable slot must not arm")
 	# Fresh turn for the victory check.
 	_pass_turn()
+
+# ------------------------------------------------------------------
+# Targeting tiles (enemy/ally cell markers)
+# ------------------------------------------------------------------
+
+func _test_target_tiles() -> void:
+	var ui := _ui()
+	var session := _manager.session
+	var pc := _manager.player_combatant()
+	var ec := _manager.enemy_combatant()
+	if session == null or pc == null or ec == null:
+		_expect(false, "missing combatants for tile test")
+		return
+	# Deterministic adjacency, then arm Frenzy: the foe's cell gets
+	# the enemy target tile.
+	session.move_combatant_to(pc, _w(Vector2i(4, 5)), 0)
+	session.move_combatant_to(ec, _w(Vector2i(5, 4)), 0)
+	ui._unhandled_input(_key(KEY_1))
+	_manager._update_move_hover_at(_w(Vector2i(4, 5)))
+	var foe_pos: Vector2 = _manager._cell_canvas_pos(ec.cell)
+	var saw_enemy := false
+	for m in _manager.highlights.markers:
+		if m.get("texture") == _manager._enemy_target_tile \
+				and m.get("pos") == foe_pos:
+			saw_enemy = true
+	_expect(saw_enemy, "armed attack should tile the valid target")
+	# Park the foe out of Frenzy's range 1 -> no valid targets -> the
+	# enemy tile disappears entirely.
+	session.move_combatant_to(ec, _w(Vector2i(0, 0)), 0)
+	_manager._update_move_hover_at(_w(Vector2i(4, 6)))
+	var saw_any := false
+	for m in _manager.highlights.markers:
+		if m.get("texture") == _manager._enemy_target_tile:
+			saw_any = true
+	_expect(not saw_any, "out-of-range foe must not be tiled")
+	# Restore adjacency and disarm before the self-ability checks.
+	session.move_combatant_to(ec, _w(Vector2i(5, 4)), 0)
+	ui._unhandled_input(_key(KEY_ESCAPE))
+	# Somnolencia arms ALLY mode: the player's own cell gets the
+	# ally target tile.
+	ui._unhandled_input(_key(KEY_3))
+	_manager._update_move_hover_at(_manager._player_world_cell())
+	var player_pos: Vector2 = _manager._cell_canvas_pos(
+		_manager._player_world_cell())
+	var saw_ally := false
+	for m in _manager.highlights.markers:
+		if m.get("texture") == _manager._ally_target_tile \
+				and m.get("pos") == player_pos:
+			saw_ally = true
+	_expect(saw_ally, "self ability should tile the player's cell")
+	# Click-confirm path: clicking the player's cell casts it.
+	_manager.handle_world_click(_manager._player_world_cell())
+	_expect(pc.skillset.drowsiness_bonus == CombatSkillset.DROWSINESS_BONUS,
+		"click on self should cast Somnolencia")
+	_expect(session.is_turn(CombatManager.ENEMY_ID),
+		"Somnolencia should end the turn")
+	_manager.enemy_take_turn()
+	_expect(_manager.player_turn_active(), "turn should return to player")
 
 # ------------------------------------------------------------------
 # Victory teardown
