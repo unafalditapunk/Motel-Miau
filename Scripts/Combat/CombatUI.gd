@@ -134,10 +134,14 @@ var _orb_hp_max := 1
 ## Turn-timer hourglass widgets (bottom-right, standalone).
 var _hg: Control
 var _hg_tex: TextureRect
+## Crossfade partner for _hg_tex: the countdown blends between the
+## two nearest frames each frame instead of snapping.
+var _hg_tex_b: TextureRect
 var _hg_time: Label
 var _hg_digits: HBoxContainer
 var _hg_textures: Array[Texture2D] = []
 var _hg_frame := -1
+var _hg_pair := Vector2i(-1, -1)
 var _hg_seconds := -1
 ## Reset-clip playback state: _hg_reset_seen tracks the manager's
 ## turn_reset_count so each player-turn end triggers exactly one
@@ -314,6 +318,15 @@ func _build() -> void:
 	_hg_tex.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	_hg_tex.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_hg.add_child(_hg_tex)
+
+	_hg_tex_b = TextureRect.new()
+	_hg_tex_b.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_hg_tex_b.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_hg_tex_b.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	_hg_tex_b.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_hg_tex_b.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hg_tex_b.visible = false
+	_hg.add_child(_hg_tex_b)
 
 	_hg_time = Label.new()
 	_hg_time.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -1083,6 +1096,7 @@ func _update_hourglass(delta: float) -> void:
 		_hg_was_active = true
 		_hg_reset_seen = manager.turn_reset_count
 		_hg_reset_frame = -1
+		_hg_pair = Vector2i(-1, -1)
 	_hg.visible = true
 	# A player-turn end triggers exactly one reset play-through.
 	if manager.turn_reset_count != _hg_reset_seen:
@@ -1102,6 +1116,7 @@ func _update_hourglass(delta: float) -> void:
 		_set_digit_row(_hg_digits, "", "", HG_DIGIT_TINT)
 		if not _hg_reset_textures.is_empty():
 			_hg_tex.texture = _hg_reset_textures[0]
+			_hg_tex_b.visible = false
 	if _hg_reset_frame >= 0:
 		if _hg_reset_textures.is_empty():
 			_hg_reset_frame = -1
@@ -1120,6 +1135,7 @@ func _update_hourglass(delta: float) -> void:
 				# Next player turn began — hand back to the countdown.
 				_hg_reset_frame = -1
 				_hg_frame = -1
+				_hg_pair = Vector2i(-1, -1)
 				_hg_seconds = -1
 			else:
 				# Enemy turns: play through, then hold the last frame.
@@ -1140,11 +1156,22 @@ func _update_hourglass(delta: float) -> void:
 		_hg.offset_left = -snappedf(HG_SIZE * ts.x / ts.y, 0.5)
 	var total := CombatManager.TURN_TIME_SECONDS
 	var left := clampf(manager.turn_time_left, 0.0, total)
-	var idx := clampi(roundi((1.0 - left / total) \
-		* (_hg_textures.size() - 1)), 0, _hg_textures.size() - 1)
-	if idx != _hg_frame:
-		_hg_frame = idx
-		_hg_tex.texture = _hg_textures[idx]
+	# Smooth countdown: pos is the FRACTIONAL frame index — _hg_tex
+	# holds the floor frame and _hg_tex_b crossfades the next one in
+	# on top, so the sand drains continuously instead of stepping.
+	var pos := (1.0 - left / total) * float(_hg_textures.size() - 1)
+	var i0 := clampi(int(floor(pos)), 0, _hg_textures.size() - 1)
+	var i1 := mini(i0 + 1, _hg_textures.size() - 1)
+	var frac := clampf(pos - float(i0), 0.0, 1.0)
+	var pair := Vector2i(i0, i1)
+	if pair != _hg_pair:
+		_hg_pair = pair
+		_hg_tex.texture = _hg_textures[i0]
+		_hg_tex_b.texture = _hg_textures[i1]
+		_hg_frame = i0
+	_hg_tex_b.visible = i1 != i0 and frac > 0.001
+	if _hg_tex_b.visible:
+		_hg_tex_b.modulate.a = frac
 	var secs := int(ceil(left))
 	if secs != _hg_seconds:
 		_hg_seconds = secs

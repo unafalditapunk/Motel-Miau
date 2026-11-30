@@ -10,10 +10,11 @@ extends Node2D
 ## a dark drop-shadow copy behind it. Complements the corner
 ## hourglass — this is an additional in-world display.
 ##
-## Digit changes play a short slot-machine roll (random textures +
-## wobble) driven by a per-digit timer, never by the float clock
-## directly; both digits animate independently. A fresh player turn
-## (the node becoming visible) uses a longer roll-in.
+## Ordinary digit ticks play a short scale-pop (a quick swell and
+## settle); a fresh player turn or the clock jumping back up plays
+## the longer slot-machine roll (random digits + wobble). Both are
+## driven by per-digit timers, never by the float clock directly;
+## both digits animate independently.
 
 const DIGIT_DIR := "res://Assets/UI/Sprites/time numbers/"
 ## How far above the player anchor the display floats, and the
@@ -23,11 +24,10 @@ const DIGIT_STEP := Vector2(16, 8)
 ## Two-digit layout is centered on the anchor: ones sits half a step
 ## down-right of center, tens mirrors it up-left.
 const ONES_POS_2DIGIT := DIGIT_STEP * 0.5
-## Roll timing: normal per-second tick vs. the longer roll-in on a
-## new player turn.
-const ROLL_SECONDS := 0.22
+## Pop timing: normal per-second tick vs. the longer slot-machine
+## roll-in on a new player turn (or the clock jumping back up).
+const POP_SECONDS := 0.18
 const ROLL_IN_SECONDS := 0.45
-const SWAP_SECONDS := 0.07
 ## Red pulse once the clock is almost out.
 const URGENT_SECONDS := 5.0
 ## Above entity depth range so the digits draw over the avatar.
@@ -81,9 +81,10 @@ func _process(delta: float) -> void:
 	position = manager.player.position + Vector2(0, -HEAD_LIFT)
 	var value := clampi(int(ceil(manager.turn_time_left)), 0, 99)
 	# A fresh turn (node just became visible) or the clock jumping
-	# back up gets the longer roll-in; ordinary ticks roll briefly.
+	# back up gets the slot-machine roll-in; ordinary ticks pop.
 	var roll_in := not _was_visible or value > _last_value
-	_apply_value(value, ROLL_IN_SECONDS if roll_in else ROLL_SECONDS)
+	_apply_value(value, ROLL_IN_SECONDS if roll_in else POP_SECONDS,
+		roll_in)
 	_last_value = value
 	_was_visible = true
 	# Urgent pulse: digits swell and redden under URGENT_SECONDS.
@@ -96,7 +97,7 @@ func _process(delta: float) -> void:
 				0.35 + 0.15 * sin(_time * 10.0), 0.35, 1.0)
 		else:
 			main.modulate = Color.WHITE
-		if not slot.rolling:
+		if not slot.animating:
 			slot.scale = Vector2.ONE * pulse
 
 func _set_visible(on: bool) -> void:
@@ -105,26 +106,33 @@ func _set_visible(on: bool) -> void:
 		_was_visible = false
 		_last_value = -1
 
-## Splits `value` into tens/ones slots and rolls whichever digit
+## Splits `value` into tens/ones slots and pops whichever digit
 ## actually changed. Always two digits — values under 10 zero-pad
 ## ("09") so the display width never shifts as the clock drains.
-func _apply_value(value: int, roll_seconds: float) -> void:
+func _apply_value(value: int, anim_seconds: float,
+		scramble: bool) -> void:
 	_digits[0].position = ONES_POS_2DIGIT - DIGIT_STEP
 	_digits[1].position = ONES_POS_2DIGIT
-	_digits[0].set_value(floori(value / 10.0), roll_seconds)
-	_digits[1].set_value(value % 10, roll_seconds)
+	_digits[0].set_value(floori(value / 10.0), anim_seconds, scramble)
+	_digits[1].set_value(value % 10, anim_seconds, scramble)
 
-## One digit: shadow + main sprites, plus the roll state machine.
+## One digit: shadow + main sprites, plus the two change animations.
 ## `value` is the settled digit (-1 = hidden); set_value() only
-## re-triggers the roll when the target actually changes.
+## re-triggers when the target actually changes. scramble=true runs
+## the slot-machine roll; otherwise a scale-pop.
 class DigitSlot:
 	extends Node2D
 
+	## Peak swell of the pop, as a scale multiplier offset.
+	const POP_SCALE := 0.18
+	## Texture swap cadence during a scramble roll.
 	const SWAP_SECONDS := 0.07
 
 	var textures: Array[Texture2D]
 	var value := -2  # -2 = never set, -1 = hidden, 0-9 = shown digit
 	var target := -1
+	var pop_left := 0.0
+	var pop_total := 0.0
 	var roll_left := 0.0
 	var swap_left := 0.0
 	var main: Sprite2D
@@ -145,32 +153,56 @@ class DigitSlot:
 		add_child(main)
 		visible = false
 
-	var rolling: bool:
-		get: return roll_left > 0.0
+	var animating: bool:
+		get: return pop_left > 0.0 or roll_left > 0.0
 
-	func set_value(digit: int, roll_seconds: float) -> void:
+	func set_value(digit: int, anim_seconds: float,
+			scramble: bool) -> void:
 		if digit == target:
 			return
 		target = digit
-		if roll_seconds > 0.0:
-			roll_left = roll_seconds
-			swap_left = 0.0
-			scale = Vector2.ONE
-			rotation = 0.0
+		if anim_seconds > 0.0 and digit >= 0:
+			pop_left = 0.0
 			visible = true
-			_apply_random()
+			if scramble:
+				roll_left = anim_seconds
+				swap_left = 0.0
+				scale = Vector2.ONE
+				rotation = 0.0
+				_apply_random()
+			else:
+				pop_left = anim_seconds
+				pop_total = anim_seconds
+				roll_left = 0.0
+				scale = Vector2.ONE
+				rotation = 0.0
+				_show(digit)
+				value = digit
 		else:
 			_settle()
 
 	func _process(delta: float) -> void:
-		if roll_left <= 0.0:
-			return
+		if roll_left > 0.0:
+			_process_roll(delta)
+		if pop_left > 0.0:
+			_process_pop(delta)
+
+	func _process_roll(delta: float) -> void:
 		roll_left -= delta
 		swap_left -= delta
 		if swap_left <= 0.0:
 			swap_left = SWAP_SECONDS
 			_apply_random()
 		if roll_left <= 0.0:
+			_settle()
+
+	func _process_pop(delta: float) -> void:
+		pop_left -= delta
+		if pop_total > 0.0:
+			# sin(pi * t): 0 -> 1 -> 0 swell across the pop.
+			var t := clampf(1.0 - pop_left / pop_total, 0.0, 1.0)
+			scale = Vector2.ONE * (1.0 + POP_SCALE * sin(t * PI))
+		if pop_left <= 0.0:
 			_settle()
 
 	func _apply_random() -> void:
@@ -184,6 +216,7 @@ class DigitSlot:
 		scale = Vector2.ONE * randf_range(0.92, 1.08)
 
 	func _settle() -> void:
+		pop_left = 0.0
 		roll_left = 0.0
 		rotation = 0.0
 		scale = Vector2.ONE

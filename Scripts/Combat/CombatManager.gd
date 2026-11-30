@@ -71,7 +71,7 @@ const WANDER_STEP_SECONDS := 0.22
 ## and queues one spawn for it — a room seeds gradually with a mix
 ## of types, never all variants on the same wave. Single-player
 ## only; paused while an encounter is live.
-const SPAWN_INTERVAL := 20.0
+const SPAWN_INTERVAL := 12.0
 var _spawn_countdown := SPAWN_INTERVAL
 ## Player's room on the previous frame — hostile-room auto-start
 ## fires on the transition into a hostile spec.

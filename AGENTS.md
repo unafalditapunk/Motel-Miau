@@ -142,10 +142,12 @@ Turn-based combat lives in `Scripts/Combat/`:
   player's head (`HEAD_LIFT` px) as an iso staircase — tens up-left,
   ones down-right along `DIGIT_STEP` (+16,+8), single digits
   centered — each with a dark shadow sprite, NEAREST filtering, and
-  a red pulse under `URGENT_SECONDS` (5s). Digit changes play a
-  per-digit slot-machine roll (`DigitSlot` inner class, ~0.22s,
-  0.45s roll-in on each new player turn); textures only swap during
-  rolls/settles, never rebuilt per frame. Visible only while
+  a red pulse under `URGENT_SECONDS` (5s). Ordinary digit ticks play
+  a per-digit scale-pop (`DigitSlot` inner class, ~0.18s swell-and-
+  settle); a fresh player turn or the clock jumping back up plays
+  the slot-machine roll instead (~0.45s random digits + wobble,
+  settling on the real value). Textures only swap on change,
+  never rebuilt per frame. Visible only while
   `player_turn_active()` and `turn_time_left >= 0` — the hourglass
   stays as the persistent corner display.
   `player_move_to` prices the move from the validated path length
@@ -901,7 +903,7 @@ bullets below.
   the classic range-1/2-damage profile). `CombatEnemy.enemy_id`/
   `max_hp`/`display_name` carry the catalog def into combat.
   `CombatManager._update_enemy_spawns` runs a spawn director: every
-  `SPAWN_INTERVAL` (20s) each configured room picks AT MOST ONE
+  `SPAWN_INTERVAL` (12s) each configured room picks AT MOST ONE
   not-yet-seeded `enemy_spawns` entry — randomly among the
   under-filled ones via `randi()` when several qualify — and gets ONE
   enemy at a random standable cell (`_pick_spawn_cell`,
