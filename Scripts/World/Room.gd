@@ -343,6 +343,13 @@ func _process(_delta: float) -> void:
 		if hovered_cell != Vector2i(-1, -1):
 			set_hovered_cell(Vector2i(-1, -1), 0.0)
 		return
+	# Keyboard-walk cursor auto-hide: drop the hover tile while the
+	# player has hidden the mouse (it comes back on mouse motion).
+	var player := get_tree().get_first_node_in_group(&"player") as Player
+	if player != null and player.mouse_hidden:
+		if hovered_cell != Vector2i(-1, -1):
+			set_hovered_cell(Vector2i(-1, -1), 0.0)
+		return
 	var local_mouse := to_local(get_global_mouse_position())
 	if not cells.has(grid.screen_to_grid(local_mouse)):
 		set_hovered_cell(Vector2i(-1, -1), 0.0)

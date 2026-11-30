@@ -658,6 +658,13 @@ bullets below.
   tracks live rows in `_floor_rows`/`_enter_buttons` because queue_free'd
   rows linger for a frame. DebugHud shows a `Floor:` line (name, id,
   room count, dirty/saved) resolved via the `world` group.
+- Keyboard-walk cursor auto-hide (Player.gd): while WASD/arrows are
+  held in normal mode (no modal UI, no combat, not Build Mode) and the
+  mouse has been still for `MOUSE_IDLE_HIDE_MS` (1s), the OS cursor
+  hides via `Input.mouse_mode` and `Room._process` drops the hover
+  tile while `player.mouse_hidden` is set. Any mouse motion restores
+  both; leaving normal mode also restores. `_exit_tree` resets
+  MOUSE_MODE_VISIBLE as teardown safety.
 - Creation Mode (Phase 1): `FloorEditor` (`Scripts/World/FloorEditor.gd`,
   Node2D child of RoomWorld, group `floor_editor`) is the third mode —
   PLAY / BUILD (`construction_mode`) / CREATION. F enters from Build

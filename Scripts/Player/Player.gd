@@ -71,6 +71,16 @@ var _move_elev_from := 0.0
 var _move_elev_to := 0.0
 var _buffered_direction := Vector2i.ZERO
 var _held_moves: Dictionary = {}
+## Keyboard-walk cursor auto-hide: while WASD/arrows are held in
+## normal mode and the mouse hasn't moved for MOUSE_IDLE_HIDE_MS, the
+## OS cursor hides (Input.mouse_mode) and Room drops its hover tile.
+## It stays hidden until the mouse moves again or the mode stops
+## being normal (panel/combat/build mode restores it).
+var mouse_hidden := false
+var _last_mouse_pos := Vector2.ZERO
+var _last_mouse_motion_msec := 0
+var _mouse_pos_valid := false
+const MOUSE_IDLE_HIDE_MS := 1000
 ## Combat path movement (CombatManager-driven): queued room-local
 ## steps {cell, elev} played through the normal _play_move pipeline
 ## at combat_move_duration — roughly half the exploration step time.
@@ -603,6 +613,7 @@ func _play_move(from_screen: Vector2, to_screen: Vector2, from_elevation: float,
 	return true
 
 func _process(delta: float) -> void:
+	_update_mouse_hide()
 	_update_held_movement()
 	if not _is_moving:
 		return
@@ -730,6 +741,51 @@ func _direction_from_key(keycode: Key) -> Vector2i:
 		KEY_A, KEY_LEFT:
 			return Vector2i(-1, 0)
 	return Vector2i.ZERO
+
+## Hides the OS cursor while keyboard-moving in normal mode and the
+## mouse has been still for MOUSE_IDLE_HIDE_MS; any mouse motion (or
+## leaving normal mode) restores it. Polls the cursor position rather
+## than input events so it works even when the pointer sits over UI.
+func _update_mouse_hide() -> void:
+	if network_remote:
+		return
+	var now := Time.get_ticks_msec()
+	# Screen-space position, not world: the camera follows the player,
+	# so the world point under a stationary cursor drifts every frame
+	# and would fake motion forever.
+	var mouse_pos := get_viewport().get_mouse_position()
+	# 0.5px deadzone so sub-pixel jitter doesn't count as motion.
+	if not _mouse_pos_valid \
+			or mouse_pos.distance_squared_to(_last_mouse_pos) > 0.25:
+		_mouse_pos_valid = true
+		_last_mouse_pos = mouse_pos
+		_last_mouse_motion_msec = now
+		_set_mouse_hidden(false)
+	var normal := _normal_cursor_mode()
+	var kb_moving := normal and not _held_moves.is_empty()
+	if mouse_hidden:
+		if not normal:
+			_set_mouse_hidden(false)
+	elif kb_moving and now - _last_mouse_motion_msec >= MOUSE_IDLE_HIDE_MS:
+		_set_mouse_hidden(true)
+
+## "Normal mode" for cursor auto-hide: no modal world UI, no combat,
+## and not Build/Construction Mode (its ghost needs the pointer).
+func _normal_cursor_mode() -> bool:
+	if _world_ui_blocked():
+		return false
+	var controller := get_tree().get_first_node_in_group(&"block_placement_controller") as BlockPlacementController
+	return controller == null or not controller.construction_mode
+
+func _set_mouse_hidden(value: bool) -> void:
+	if mouse_hidden == value:
+		return
+	mouse_hidden = value
+	Input.mouse_mode = Input.MOUSE_MODE_HIDDEN if value else Input.MOUSE_MODE_VISIBLE
+
+func _exit_tree() -> void:
+	if mouse_hidden:
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 ## Swaps the visible character set at runtime. new_root is a catalog
 ## character root ("res://Assets/Characters/<race>/<variant>"); all
