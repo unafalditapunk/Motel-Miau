@@ -254,23 +254,29 @@ func _run_checks() -> void:
 	_floor_manager.set_room_enemy_spawns(room.room_coordinates, [
 		{"enemy": "slime", "count": 2},
 		{"enemy": "crawler", "count": 1}])
-	# Staggered drain: the countdown call queues the wave and pops
-	# ONE spawn; each following call pops at most one more, so a
-	# multi-entry wave never lands every spawn on one frame.
-	combat._update_enemy_spawns(CombatManager.SPAWN_INTERVAL + 0.1)
-	_expect(combat._alive_count_in_room(room, EnemyCatalog.SLIME) == slime_base + 1 \
-			and combat._alive_count_in_room(room, EnemyCatalog.CRAWLER) == crawler_base,
-		"first drain should spawn exactly one enemy, got slime=%d crawler=%d"
-		% [combat._alive_count_in_room(room, EnemyCatalog.SLIME),
+	# One-entry-per-room-per-wave: each wave queues AT MOST ONE spawn
+	# for this room — a random under-filled entry when several
+	# qualify — so the room seeds gradually with a mix of types.
+	# Drive waves until both initial populations are seeded; the
+	# per-wave delta must never exceed one enemy of either type.
+	var waves := 0
+	while (combat._roster_seeded_count(room, EnemyCatalog.SLIME) < 2
+			or combat._roster_seeded_count(room, EnemyCatalog.CRAWLER) < 1) \
+			and waves < 30:
+		var before := combat._alive_count_in_room(room, EnemyCatalog.SLIME) \
+			+ combat._alive_count_in_room(room, EnemyCatalog.CRAWLER)
+		combat._update_enemy_spawns(CombatManager.SPAWN_INTERVAL + 0.1)
+		var after := combat._alive_count_in_room(room, EnemyCatalog.SLIME) \
+			+ combat._alive_count_in_room(room, EnemyCatalog.CRAWLER)
+		_expect(after - before <= 1,
+			"wave %d spawned %d enemies at once" % [waves, after - before])
+		waves += 1
+	_expect(waves < 30, "director never seeded both entries")
+	_expect(combat._alive_count_in_room(room, EnemyCatalog.SLIME) == slime_base + 2 \
+			and combat._alive_count_in_room(room, EnemyCatalog.CRAWLER) == crawler_base + 1,
+		"initial populations not reached: slime=%d crawler=%d" % [
+			combat._alive_count_in_room(room, EnemyCatalog.SLIME),
 			combat._alive_count_in_room(room, EnemyCatalog.CRAWLER)])
-	combat._update_enemy_spawns(0.016)
-	_expect(combat._alive_count_in_room(room, EnemyCatalog.CRAWLER) == crawler_base + 1,
-		"second drain should spawn the queued crawler")
-	combat._update_enemy_spawns(CombatManager.SPAWN_INTERVAL + 0.1)
-	_expect(combat._alive_count_in_room(room, EnemyCatalog.SLIME) == slime_base + 2,
-		"slime initial population not reached: %d" % combat._alive_count_in_room(room, EnemyCatalog.SLIME))
-	_expect(combat._alive_count_in_room(room, EnemyCatalog.CRAWLER) == crawler_base + 1,
-		"crawler initial population not reached: %d" % combat._alive_count_in_room(room, EnemyCatalog.CRAWLER))
 	# Seeded entries are exhausted — further waves spawn nothing even
 	# though live counts could still grow under the old refill rule.
 	combat._update_enemy_spawns(CombatManager.SPAWN_INTERVAL + 0.1)

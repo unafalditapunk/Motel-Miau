@@ -107,7 +107,7 @@ func spawn_damage_number(pos: Vector2, amount: int, color: Color) -> void:
 	_spawn_hit_number(pos, "minus sign", amount, color,
 		"DamageNumber", DAMAGE_NUMBER_DIR)
 
-## Rising "+N" for heals (Esperanza turns).
+## Rising "+N" for heals (Hope turns).
 func spawn_heal_number(pos: Vector2, amount: int) -> void:
 	_spawn_hit_number(pos, "plus sign", amount, HEAL_TINT,
 		"HealNumber", DAMAGE_NUMBER_DIR)
@@ -312,17 +312,17 @@ func play_ability(ability_id: StringName, caster_pos: Vector2,
 		target_pos: Vector2, caster: Node2D, _target: Node2D) -> void:
 	match ability_id:
 		&"frenzy":
-			# Desenfreno: bigger crimson swing + harder lunge.
+			# Frenzy: bigger crimson swing + harder lunge.
 			var angle := (target_pos - caster_pos).angle()
 			play_slash(caster_pos + (target_pos - caster_pos) * 0.4,
 				angle, Color(1.0, 0.35, 0.3), 1.5)
 			play_lunge(caster, target_pos, 1.6)
 		&"putrid_phlegm":
-			# Gargaja pútrida: green glob arcs caster -> target.
+			# Putrid Phlegm: green glob arcs caster -> target.
 			_projectile("splat", caster_pos, target_pos,
 				Color(0.45, 0.9, 0.35), 0.32)
 		&"drowsiness":
-			# Somnolencia: staggered Z's + cool pulse on the caster.
+			# Drowsiness: staggered Z's + cool pulse on the caster.
 			for i in 3:
 				var z := _spawn_float_text(caster_pos + Vector2(6.0, -34.0),
 					"Z", Color(0.6, 0.75, 1.0))
@@ -332,7 +332,7 @@ func play_ability(ability_id: StringName, caster_pos: Vector2,
 			_spawn_sprite_pulse("soft", caster_pos,
 				Color(0.55, 0.7, 1.0, 0.55), 2.0, 0.6)
 		&"little_sacrifice":
-			# Pequeño sacrificio: dark burst on the target, red
+			# Little Sacrifice: dark burst on the target, red
 			# self-flash on the caster.
 			play_impact(target_pos, Color(0.55, 0.15, 0.2), true)
 			_spawn_sprite_pulse("soft", caster_pos,

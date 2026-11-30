@@ -176,7 +176,7 @@ func _test_time_costs() -> void:
 	var expected := {
 		&"frenzy": 2.0,
 		&"putrid_phlegm": 3.0,
-		&"drowsiness": 1.0,
+		&"drowsiness": 0.0,
 		&"hope": 0.0,
 		&"little_sacrifice": 4.0,
 	}

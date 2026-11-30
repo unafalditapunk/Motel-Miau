@@ -70,7 +70,7 @@ func _initialize() -> void:
 	root.add_child(_player)
 
 	# Clean progression: level 3 -> Frenzy, Putrid Phlegm,
-	# Somnolencia equipped (auto-equip on level-up).
+	# Drowsiness equipped (auto-equip on level-up).
 	_saved_floor_root = FloorSaveSystem.save_root
 	_saved_save_dir = RoomSaveSystem.save_dir
 	FloorSaveSystem.save_root = SMOKE_DIR.path_join("floors")
@@ -175,7 +175,7 @@ func _test_encounter_and_slots() -> void:
 	ec.hp = 30
 	var ui := _ui()
 	_expect(ui.is_combat_visible(), "combat UI should be visible")
-	_expect(ui._hotbar.visible, "hotbar should be visible")
+	_expect(ui._toolbar.visible, "hotbar should be visible")
 	# Level 3 progression equips three abilities in unlock order.
 	_expect(ui._slot_ids == [&"frenzy", &"putrid_phlegm", &"drowsiness"],
 		"slot ids wrong: %s" % str(ui._slot_ids))
@@ -270,7 +270,7 @@ func _test_cancel_on_invalid_confirm() -> void:
 func _test_drowsiness_key() -> void:
 	var ui := _ui()
 	var session := _manager.session
-	# KEY_3 is Somnolencia: self/no-range -> arms ALLY targeting and
+	# KEY_3 is Drowsiness: self/no-range -> arms ALLY targeting and
 	# marks the player's cell; a second press (or a click on the
 	# player) resolves it — ends the turn, grants the +2 bonus.
 	# Its catalog cost is 1s.
@@ -285,8 +285,8 @@ func _test_drowsiness_key() -> void:
 	# Button-confirm: pressing the same key again casts on the player.
 	ui._unhandled_input(_key(KEY_3))
 	var pc := _manager.player_combatant()
-	_expect(is_equal_approx(_manager.turn_time_left, t_before - 1.0),
-		"drowsiness should consume 1s, got %.2f -> %.2f"
+	_expect(is_equal_approx(_manager.turn_time_left, t_before),
+		"drowsiness should consume no time, got %.2f -> %.2f"
 		% [t_before, _manager.turn_time_left])
 	_expect(pc.skillset.drowsiness_bonus == CombatSkillset.DROWSINESS_BONUS,
 		"drowsiness should grant the bonus")
@@ -334,8 +334,8 @@ func _test_ability_time_costs() -> void:
 		"frenzy should cost 2s")
 	_expect(is_equal_approx(_manager.action_time_cost(&"ability", &"putrid_phlegm"), 3.0),
 		"phlegm should cost 3s")
-	_expect(is_equal_approx(_manager.action_time_cost(&"ability", &"drowsiness"), 1.0),
-		"drowsiness should cost 1s")
+	_expect(is_equal_approx(_manager.action_time_cost(&"ability", &"drowsiness"), 0.0),
+		"drowsiness should cost nothing")
 	_expect(is_equal_approx(_manager.action_time_cost(&"ability", &"little_sacrifice"), 4.0),
 		"sacrifice should cost 4s")
 	_expect(is_equal_approx(_manager.action_time_cost(&"ability", &"hope"), 0.0),
@@ -345,7 +345,7 @@ func _test_ability_time_costs() -> void:
 	if ui._slot_costs.size() == 3:
 		_expect(ui._slot_costs[0].text == "2s"
 			and ui._slot_costs[1].text == "3s"
-			and ui._slot_costs[2].text == "1s",
+			and ui._slot_costs[2].text == "0s",
 			"slot cost badges wrong: '%s' '%s' '%s'"
 			% [ui._slot_costs[0].text, ui._slot_costs[1].text,
 				ui._slot_costs[2].text])
@@ -470,7 +470,7 @@ func _test_target_tiles() -> void:
 	# Restore adjacency and disarm before the self-ability checks.
 	session.move_combatant_to(ec, _w(Vector2i(5, 5)), 0)
 	ui._unhandled_input(_key(KEY_ESCAPE))
-	# Somnolencia arms ALLY mode: the player's own cell gets the
+	# Drowsiness arms ALLY mode: the player's own cell gets the
 	# ally target tile.
 	ui._unhandled_input(_key(KEY_3))
 	_manager._update_move_hover_at(_manager._player_world_cell())
@@ -485,9 +485,9 @@ func _test_target_tiles() -> void:
 	# Click-confirm path: clicking the player's cell casts it.
 	_manager.handle_world_click(_manager._player_world_cell())
 	_expect(pc.skillset.drowsiness_bonus == CombatSkillset.DROWSINESS_BONUS,
-		"click on self should cast Somnolencia")
+		"click on self should cast Drowsiness")
 	_expect(session.is_turn(CombatManager.ENEMY_ID),
-		"Somnolencia should end the turn")
+		"Drowsiness should end the turn")
 	_manager.enemy_take_turn()
 	_expect(_manager.player_turn_active(), "turn should return to player")
 
@@ -520,7 +520,7 @@ func _test_victory_hides_hotbar() -> void:
 						textured += 1
 	_expect(time_costs > 0, "lethal hit should spawn the time-cost sprite")
 	_expect(textured >= 4, "time-cost glyphs should have textures")
-	_expect(not ui._hotbar.visible, "hotbar should hide after victory")
+	_expect(not ui._toolbar.visible, "hotbar should hide after victory")
 	_expect(not ui.is_combat_visible(), "combat UI should hide")
 
 func _report() -> void:

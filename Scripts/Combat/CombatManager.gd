@@ -36,7 +36,7 @@ const WALKABLE_TILE_PATH := "res://Assets/Sprites/Combat/Tiles/valid_walkable_ce
 const PATH_TILE_PATH := "res://Assets/Sprites/Combat/Tiles/preview_walkable_path_cell_tile.png"
 ## Ability-targeting cell tiles: enemy_target marks every VALID target
 ## of the armed attack ability (in range + LOS), ally_target marks the
-## player's own cell for self/no-range abilities like Somnolencia.
+## player's own cell for self/no-range abilities like Drowsiness.
 const ENEMY_TARGET_TILE_PATH := "res://Assets/Sprites/Combat/Tiles/enemy_target_cell_tile.png"
 const ALLY_TARGET_TILE_PATH := "res://Assets/Sprites/Combat/Tiles/ally_target_cell_tile.png"
 ## Walkable-cell markers shown for the ENEMY under the cursor — the
@@ -66,9 +66,11 @@ const WANDER_MAX_STEP := 1.0
 ## enemy reads as idling around the room instead of rushing.
 const WANDER_STEP_SECONDS := 0.22
 ## Administration Mode spawn director: every SPAWN_INTERVAL seconds
-## each FloorRoomSpec.enemy_spawns entry tops up to its concurrent
-## cap inside its room (one spawn per under-filled entry per wave).
-## Single-player only; paused while an encounter is live.
+## each configured room picks AT MOST ONE under-filled
+## FloorRoomSpec.enemy_spawns entry (random when several qualify)
+## and queues one spawn for it — a room seeds gradually with a mix
+## of types, never all variants on the same wave. Single-player
+## only; paused while an encounter is live.
 const SPAWN_INTERVAL := 20.0
 var _spawn_countdown := SPAWN_INTERVAL
 ## Player's room on the previous frame — hostile-room auto-start
@@ -97,7 +99,7 @@ var _camera: WorldCamera
 ## resolver.use_ability so _on_attack_resolved can tint the generic
 ## impact instead of double-playing a melee slash.
 var _pending_ability_fx := &""
-## Player HP snapshot for Esperanza heal detection on turn changes.
+## Player HP snapshot for Hope heal detection on turn changes.
 var _prev_player_hp := -1
 var _hit_stop_armed := false
 
@@ -607,7 +609,7 @@ func _begin_encounter(room: Room) -> bool:
 # ------------------------------------------------------------------
 
 func _on_turn_changed(combatant: Combatant, _round: int) -> void:
-	# Esperanza (Hope) heals on the player's turn cadence inside
+	# Hope (Hope) heals on the player's turn cadence inside
 	# CombatSession._advance_turn — detect the HP jump here and show
 	# the green flourish at the player.
 	if _player_combatant != null and _prev_player_hp >= 0 \
@@ -707,7 +709,7 @@ func _on_attack_resolved(actor: Combatant, target: Combatant,
 ## slash/impact, damage number, camera shake, hit-stop. Ability
 ## damage arrives here too (resolver emits attack_resolved for it);
 ## _pending_ability_fx retints the impact and suppresses the melee
-## slash so e.g. Gargaja reads as a glob, not a punch.
+## slash so e.g. Putrid Phlegm reads as a glob, not a punch.
 func _combat_feedback(actor: Combatant, target: Combatant,
 		damage: int) -> void:
 	if vfx == null or player == null or player.room == null:
@@ -1078,13 +1080,15 @@ func _spawn_next_director_enemy() -> void:
 		_roster_mark_seeded(room, enemy_id)
 
 ## One spawn wave: for every room on the active floor whose spec has
-## enemy_spawns, each entry that hasn't reached its INITIAL
-## population yet gets ONE queued spawn (count = total-ever spawns
-## for that entry — kills permanently reduce the living set and
-## restores never count, so a room seeds once and never refills).
-## The wave only QUEUES spawns — _update_enemy_spawns drains
-## _pending_spawns one per frame so multi-type waves don't hitch a
-## single frame.
+## enemy_spawns, AT MOST ONE under-filled entry gets a queued spawn —
+## when a room has several eligible entries one is picked at random
+## (randi) so the room populates gradually with a mix of types
+## instead of every variant appearing on the same wave. count remains
+## the INITIAL population for that entry (spawns-ever; kills
+## permanently reduce the living set and restores never count, so a
+## room seeds once and never refills). The wave only QUEUES spawns —
+## _update_enemy_spawns drains _pending_spawns one per frame so
+## multi-room waves don't hitch a single frame.
 func _spawn_wave() -> void:
 	if _floor_manager == null or _floor_manager.active_floor == null:
 		return
@@ -1097,6 +1101,7 @@ func _spawn_wave() -> void:
 		var spec := _floor_manager.active_floor.find_room_spec(room.room_coordinates)
 		if spec == null or spec.enemy_spawns.is_empty():
 			continue
+		var eligible: Array = []
 		for entry in spec.enemy_spawns:
 			if not (entry is Dictionary):
 				continue
@@ -1106,8 +1111,12 @@ func _spawn_wave() -> void:
 				continue
 			if _roster_seeded_count(room, enemy_id) >= cap:
 				continue
-			_pending_spawns.append(
-				{"room": room, "enemy": enemy_id, "cap": cap})
+			eligible.append({"enemy": enemy_id, "cap": cap})
+		if eligible.is_empty():
+			continue
+		var pick: Dictionary = eligible[randi() % eligible.size()]
+		_pending_spawns.append({"room": room, "enemy": pick["enemy"],
+			"cap": pick["cap"]})
 
 ## Live (not death-animating, not queued) enemies of one catalog id
 ## inside a room. Legacy &""-id spawns count as slime.
@@ -1754,7 +1763,7 @@ func player_ability_ids() -> Array:
 
 ## Arms an ability for click targeting. Enemy-targeting abilities
 ## (range > 0) enter ATTACK mode — valid targets get the enemy tile;
-## self/no-range abilities (Somnolencia) enter ALLY mode and mark the
+## self/no-range abilities (Drowsiness) enter ALLY mode and mark the
 ## player's own cell instead.
 func select_ability_mode(ability_id: StringName) -> void:
 	if not player_turn_active() or ui == null:
@@ -1905,7 +1914,7 @@ func player_use_ability(ability_id: StringName,
 
 ## Themed flourish for a successfully used ability: projectile/Z's/
 ## burst per AbilityCatalog id, plus a red self-damage number for
-## Pequeño sacrificio's backlash.
+## Little Sacrifice's backlash.
 func _play_ability_vfx(ability_id: StringName, result: Dictionary) -> void:
 	if vfx == null or player == null or not is_instance_valid(player):
 		return

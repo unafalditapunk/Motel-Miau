@@ -53,8 +53,8 @@ Turn-based combat lives in `Scripts/Combat/`:
   tie-break via BFS discovery order; shares `_search` with
   get_reachable_cells so rules can't diverge), Chebyshev distance,
   `get_range_distance`/`get_range_cells` (per-ability `range_shape`:
-  "square" Chebyshev default, "diamond" Manhattan — Desenfreno and
-  Gargaja pútrida use diamond so their previews/targeting draw as
+  "square" Chebyshev default, "diamond" Manhattan — Frenzy and
+  Putrid Phlegm use diamond so their previews/targeting draw as
   iso diamonds; note diamond range 1 = orthogonal adjacency only,
   diagonals don't count),
   logical grid LOS, radius/line/cross AoE. All cells are WORLD cells
@@ -90,19 +90,23 @@ Turn-based combat lives in `Scripts/Combat/`:
   `CombatManager.
   any_active(tree)` is the input lock checked by Player movement,
   BlockPlacementController, FloorPanel, AvatarPanel, and FloorEditor.
-- `CombatUI` (CanvasLayer): Minecraft-style ability hotbar
-  bottom-center (one square slot per EQUIPPED ability; number keys
+- `CombatUI` (CanvasLayer): battle toolbar bottom-center — the
+  chrome is `Assets/UI/Sprites/toolbar/toolbar.png`, a 576x64 strip
+  of nine identical 64px slot cells shown at half scale (32px);
+  `_build_slots` crops it via `AtlasTexture.region` to the equipped
+  count (hard cap 9 = the number-key range) and sizes `_toolbar` to
+  match. One slot per EQUIPPED ability; number keys
   1-9 + click select; `AbilitySlotButton` inner class builds a
   structured custom tooltip; Esc cancels targeting; the armed slot
   keeps its highlight until another pick or a successful use) plus
   a compact info panel TOP-LEFT (round/turn/HP, status,
-  Somnolencia/Esperanza effects — no End Turn button; Space ends
+  Drowsiness/Hope effects — no End Turn button; Space ends
   the turn). Abilities are TWO-STEP:
   press/click arms a targeting mode — ATTACK for enemy abilities
   (range>0; only VALID targets — alive, in range, LOS — get the
   `enemy_target_cell_tile` marker via `_armed_valid_targets`, and
   clicking one resolves) or ALLY for self/no-range abilities like
-  Somnolencia (range 0; the player's cell gets `ally_target_cell_tile`
+  Drowsiness (range 0; the player's cell gets `ally_target_cell_tile`
   and clicking it or re-pressing the slot/number key casts via
   `CombatManager.confirm_armed_ability`). IDLE-mode hovering an enemy
   also shows the enemy tile on its cell. Space also ends the turn
@@ -129,7 +133,8 @@ Turn-based combat lives in `Scripts/Combat/`:
   action — non-movement actions are flat `ACTION_TIME` = 1.0s,
   `&"move"` costs `cells * MOVE_TIME_PER_CELL` (1s/cell, phase 2),
   and `&"ability"` reads the catalog's `time_cost` field (phase 3:
-  Frenzy 2s, Phlegm 3s, Drowsiness 1s, Hope 0s passive, Sacrifice
+  Frenzy 2s, Phlegm 3s, Drowsiness 0s (free — it only skips the
+  turn), Hope 0s passive, Sacrifice
   4s; passives always price 0).
   `TurnCountdown` (Scripts/Combat, Node2D child of CombatManager,
   world space) is a second diegetic readout: digit sprites from
@@ -216,7 +221,7 @@ Turn-based combat lives in `Scripts/Combat/`:
   along the +16,+8 iso step, amber tint, shadow copies, one rising
   tween for the whole group) above the player's head at
   `TurnCountdown.HEAD_LIFT`; a negative cost shows the plus symbol
-  for future refunds. Esperanza
+  for future refunds. Hope
   heals are caught in `_on_turn_changed` by diffing `_prev_player_hp`
   → green "+N". `WorldCamera.add_shake(amount)` drives a decaying
   `offset` jitter rewritten every _process frame; `_hit_stop` dips
@@ -291,8 +296,8 @@ Turn-based combat lives in `Scripts/Combat/`:
   for the departing combatant (Hope: +2 HP every 3 own turns,
   gated on is_main + alive). `CombatManager` seeds the player
   skillset at start_encounter and exposes player_use_ability /
-  select_ability_mode / player_ability_ids; CombatUI renders an
-  ability button row + effects label (Somnolencia/Esperanza) and
+  select_ability_mode / player_ability_ids; CombatUI renders the
+  toolbar slots + effects label (Drowsiness/Hope) and
   arms per-ability click targeting. `DisciplinePanel` (K key,
   group `discipline_panels`, blocked during combat so equipment
   can't change mid-encounter) lists abilities with equip toggles;
@@ -304,7 +309,7 @@ Turn-based combat lives in `Scripts/Combat/`:
   persistence — wipes its user://smoke_mutant_cursed scratch dir
   in _initialize so reruns stay deterministic),
   `CombatHotbarSmokeTest` (hotbar slots, number keys, targeting,
-  Somnolencia, unavailable reasons, victory teardown — wipes
+  Drowsiness, unavailable reasons, victory teardown — wipes
   user://smoke_combat_hotbar likewise),
   `DebugChatSmokeTest` (chat toggle, /setlevel, error paths,
   persistence — wipes user://smoke_debug_chat likewise),
@@ -896,14 +901,16 @@ bullets below.
   the classic range-1/2-damage profile). `CombatEnemy.enemy_id`/
   `max_hp`/`display_name` carry the catalog def into combat.
   `CombatManager._update_enemy_spawns` runs a spawn director: every
-  `SPAWN_INTERVAL` (20s) each configured room's not-yet-seeded
-  entries get ONE enemy at a random standable cell (`_pick_spawn_cell`,
+  `SPAWN_INTERVAL` (20s) each configured room picks AT MOST ONE
+  not-yet-seeded `enemy_spawns` entry — randomly among the
+  under-filled ones via `randi()` when several qualify — and gets ONE
+  enemy at a random standable cell (`_pick_spawn_cell`,
   ≥3 cells from a player inside the room), paused during encounters,
   single-player only; spawned foes wander like the prototype. Waves are STAGGERED: `_spawn_wave` only queues
   `{room, enemy_id, cap}` entries into `_pending_spawns` and
   `_update_enemy_spawns` drains at most ONE per frame
   (`_spawn_next_director_enemy` re-validates room + cap at pop
-time), so a multi-type wave never stacks every spawn's cost on one
+time), so a multi-room wave never stacks every spawn's cost on one
   frame; the queue clears on floor switch and during encounters.
   Perf caches: `CombatEnemy.warm_art_cache()` (called from
   WorldBootstrap on single-player boots) pre-builds every catalog

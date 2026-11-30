@@ -31,7 +31,7 @@ const MUTANT_CURSED := &"mutant_cursed"
 const ABILITIES := {
 	&"frenzy": {
 		"discipline": MUTANT_CURSED,
-		"display_name": "Desenfreno",
+		"display_name": "Frenzy",
 		"kind": &"active",
 		"is_attack": true,
 		"damage": 2,
@@ -47,7 +47,7 @@ const ABILITIES := {
 	},
 	&"putrid_phlegm": {
 		"discipline": MUTANT_CURSED,
-		"display_name": "Gargaja pútrida",
+		"display_name": "Putrid Phlegm",
 		"kind": &"active",
 		"is_attack": true,
 		"damage": 1,
@@ -63,7 +63,7 @@ const ABILITIES := {
 	},
 	&"drowsiness": {
 		"discipline": MUTANT_CURSED,
-		"display_name": "Somnolencia",
+		"display_name": "Drowsiness",
 		"kind": &"active",
 		"is_attack": false,
 		"damage": 0,
@@ -71,14 +71,14 @@ const ABILITIES := {
 		"needs_los": false,
 		"self_damage": 0,
 		"ends_turn": true,
-		"time_cost": 1.0,
+		"time_cost": 0.0,
 		"max_uses": 0,
 		"unlock_level": 3,
 		"description": "Give up your turn. Your next attack deals +2 damage.",
 	},
 	&"hope": {
 		"discipline": MUTANT_CURSED,
-		"display_name": "Esperanza",
+		"display_name": "Hope",
 		"kind": &"passive",
 		"is_attack": false,
 		"damage": 0,
@@ -93,7 +93,7 @@ const ABILITIES := {
 	},
 	&"little_sacrifice": {
 		"discipline": MUTANT_CURSED,
-		"display_name": "Pequeño sacrificio",
+		"display_name": "Little Sacrifice",
 		"kind": &"ultimate",
 		"is_attack": true,
 		"damage": 4,

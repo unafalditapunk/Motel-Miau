@@ -1,23 +1,24 @@
 class_name CombatUI
 extends CanvasLayer
 
-## Combat interface: a Minecraft-style ability hotbar centered at the
-## bottom of the screen, plus a compact information panel anchored
-## top-left (round/turn, HP, status, effects — Space ends the turn,
-## no button). Movement
-## is hover-driven: hovering the avatar reveals reachable cells and
+## Combat interface: a battle toolbar centered at the bottom of the
+## screen holding the player's equipped skills (one labeled slot per
+## ability — this is where new skills land), plus a compact
+## information panel anchored top-left (round/turn, HP, status,
+## effects — Space ends the turn, no button). Movement is
+## hover-driven: hovering the avatar reveals reachable cells and
 ## clicking one walks there — no Move button.
 ## All actions route through CombatManager, which routes them through
 ## CombatActionResolver — the UI never mutates combat state.
 ##
-## Hotbar: one square slot per EQUIPPED ability (order = the
-## skillset's available list). Number keys 1-9 and left-click select
-## a slot; EVERY ability arms a targeting mode — ATTACK for enemy
-## targets (valid cells get the enemy tile), ALLY for self/no-range
-## abilities like Somnolencia (the player's cell gets the ally
-## tile). Pressing the armed slot again or clicking a marked target
-## resolves the cast. The selected slot keeps its highlight until
-## another selection, a successful resolution, or Escape cancels.
+## Toolbar: one slot per EQUIPPED ability (order = the skillset's
+## available list). Number keys 1-9 and left-click select a slot;
+## EVERY ability arms a targeting mode — ATTACK for enemy targets
+## (valid cells get the enemy tile), ALLY for self/no-range abilities
+## like Drowsiness (the player's cell gets the ally tile). Pressing
+## the armed slot again or clicking a marked target resolves the
+## cast. The selected slot keeps its highlight until another
+## selection, a successful resolution, or Escape cancels.
 
 enum TargetMode { IDLE, ATTACK, ALLY }
 
@@ -33,10 +34,22 @@ class AbilitySlotButton extends Button:
 		return null
 
 const RESULT_SECONDS := 1.4
-const SLOT_SIZE := 28.0
-const SLOT_GAP := 4.0
-const SLOT_FONT_SIZE := 8
-const SLOT_ICON_SIZE := 16.0
+## Battle toolbar: Assets/UI/Sprites/toolbar/toolbar.png is a
+## 576x64 strip of NINE identical 64px slot cells. Each cell renders
+## at TOOLBAR_SLOT_PX (half scale, NEAREST) and the TextureRect's
+## region_rect crops the strip to the equipped count, so the bar
+## hugs its skills. Keys stay 1-9, so 9 cells is the hard cap.
+const TOOLBAR_TEX_PATH := "res://Assets/UI/Sprites/toolbar/toolbar.png"
+## Skill icons: Assets/UI/Sprites/skills/<ability_id>.png — missing
+## files fall back to PixelUi.placeholder_icon.
+const SKILL_ICON_DIR := "res://Assets/UI/Sprites/skills/"
+const TOOLBAR_CELL_PX := 64.0
+const TOOLBAR_SLOT_PX := 32.0
+const TOOLBAR_MAX_SLOTS := 9
+const SLOT_SIZE := TOOLBAR_SLOT_PX
+const SLOT_GAP := 0.0
+const SLOT_FONT_SIZE := 7
+const SLOT_ICON_SIZE := 24.0
 ## Number keys map to hotbar slots: KEY_1 -> slot 0, etc.
 const FIRST_SLOT_KEY := KEY_1
 ## "E — Enfrentar" keycap prompt: animated sprite floating above the
@@ -97,9 +110,11 @@ var _result: Label
 var _effects: Label
 var _prompt: AnimatedSprite2D
 var _result_left := 0.0
-## Hotbar slots, parallel to _slot_ids. Built once per encounter in
-## begin() — the equipped set cannot change mid-fight.
-var _hotbar: PanelContainer
+## Battle toolbar slots, parallel to _slot_ids. Built once per
+## encounter in begin() — the equipped set cannot change mid-fight.
+var _toolbar: Control
+var _toolbar_tex: TextureRect
+var _toolbar_base_tex: Texture2D
 var _slot_box: HBoxContainer
 var _slot_ids: Array[StringName] = []
 var _slot_buttons: Array[Button] = []
@@ -198,41 +213,44 @@ func _build() -> void:
 	box.add_child(_status)
 
 	# ------------------------------------------------------------------
-	# Ability hotbar — bottom-center. A full-width bottom strip holds a
-	# CenterContainer so the panel hugs its slots and stays centered at
-	# any slot count or viewport width.
+	# Battle toolbar — bottom-center. A full-width bottom strip holds a
+	# CenterContainer so the bar hugs its slots and stays centered at
+	# any slot count or viewport width. The chrome is the toolbar.png
+	# strip (9 identical 64px cells, shown at half scale); the region
+	# is cropped to the equipped count in _build_slots.
 	# ------------------------------------------------------------------
-	var hotbar_strip := CenterContainer.new()
-	hotbar_strip.anchor_left = 0.0
-	hotbar_strip.anchor_right = 1.0
-	hotbar_strip.anchor_top = 1.0
-	hotbar_strip.anchor_bottom = 1.0
-	hotbar_strip.offset_left = 0.0
-	hotbar_strip.offset_right = 0.0
-	hotbar_strip.offset_top = -46.0
-	hotbar_strip.offset_bottom = -8.0
-	hotbar_strip.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(hotbar_strip)
+	var toolbar_strip := CenterContainer.new()
+	toolbar_strip.anchor_left = 0.0
+	toolbar_strip.anchor_right = 1.0
+	toolbar_strip.anchor_top = 1.0
+	toolbar_strip.anchor_bottom = 1.0
+	toolbar_strip.offset_left = 0.0
+	toolbar_strip.offset_right = 0.0
+	toolbar_strip.offset_top = -44.0
+	toolbar_strip.offset_bottom = -8.0
+	toolbar_strip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(toolbar_strip)
 
-	_hotbar = PanelContainer.new()
-	_hotbar.mouse_filter = Control.MOUSE_FILTER_STOP
-	var hotbar_style := PixelUi.make_panel_stylebox(
-		Color(0.07, 0.07, 0.11, 0.82), Color(0.4, 0.38, 0.5, 0.9))
-	hotbar_style.content_margin_left = 4.0
-	hotbar_style.content_margin_right = 4.0
-	hotbar_style.content_margin_top = 3.0
-	hotbar_style.content_margin_bottom = 3.0
-	_hotbar.add_theme_stylebox_override(&"panel", hotbar_style)
-	_hotbar.visible = false
-	hotbar_strip.add_child(_hotbar)
+	_toolbar = Control.new()
+	_toolbar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_toolbar.visible = false
+	toolbar_strip.add_child(_toolbar)
 
-	var hotbar_margin := MarginContainer.new()
-	hotbar_margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_hotbar.add_child(hotbar_margin)
+	_toolbar_tex = TextureRect.new()
+	_toolbar_tex.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_toolbar_tex.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_toolbar_tex.stretch_mode = TextureRect.STRETCH_SCALE
+	_toolbar_tex.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_toolbar_tex.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_toolbar_base_tex = load(TOOLBAR_TEX_PATH) as Texture2D
+	_toolbar_tex.texture = _toolbar_base_tex
+	_toolbar.add_child(_toolbar_tex)
 
 	_slot_box = HBoxContainer.new()
+	_slot_box.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_slot_box.add_theme_constant_override("separation", int(SLOT_GAP))
-	hotbar_margin.add_child(_slot_box)
+	_slot_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_toolbar.add_child(_slot_box)
 
 	# ------------------------------------------------------------------
 	# Health orb — bottom-left, standalone. The texture frame tracks
@@ -338,13 +356,13 @@ func begin() -> void:
 	_result_left = 0.0
 	_build_slots()
 	_panel.visible = true
-	_hotbar.visible = true
+	_toolbar.visible = true
 	_orb.visible = true
 	refresh()
 
 func hide_ui() -> void:
 	_panel.visible = false
-	_hotbar.visible = false
+	_toolbar.visible = false
 	_orb.visible = false
 	_prompt.visible = false
 	_result.visible = false
@@ -507,6 +525,32 @@ func _set_digit_row(row: HBoxContainer, text: String,
 	if sign_sprite != "":
 		row.add_child(_edgy_rect(sign_sprite, tint))
 
+static var _skill_icon_cache: Dictionary = {}
+
+## Skill icon for a toolbar slot: Assets/UI/Sprites/skills/<id>.png
+## cropped to its opaque pixels (the source PNGs carry transparent
+## padding that would otherwise shrink the art inside the slot),
+## cached per ability. Missing art falls back to the placeholder.
+func _skill_icon_texture(ability_id: StringName) -> Texture2D:
+	if _skill_icon_cache.has(ability_id):
+		return _skill_icon_cache[ability_id]
+	var tex: Texture2D = null
+	var path := SKILL_ICON_DIR + String(ability_id) + ".png"
+	if ResourceLoader.exists(path):
+		var src := load(path) as Texture2D
+		if src != null:
+			var img := src.get_image()
+			if img != null:
+				var used := img.get_used_rect()
+				if used.size.x > 0 and used.size.y > 0 \
+						and used.size != img.get_size():
+					img = img.get_region(used)
+				tex = ImageTexture.create_from_image(img)
+	if tex == null:
+		tex = PixelUi.placeholder_icon(ability_id)
+	_skill_icon_cache[ability_id] = tex
+	return tex
+
 ## Loads one UI frame cropped to its opaque pixels — the source
 ## tiles carry a few px of transparent padding that would otherwise
 ## show as a gap between the art and the screen edge. Goes through
@@ -553,11 +597,28 @@ func _build_slots() -> void:
 	_slot_numbers.clear()
 	_slot_uses.clear()
 	_slot_costs.clear()
-	if manager == null:
-		return
-	for ability_id in manager.player_ability_ids():
-		_slot_ids.append(ability_id)
-		_slot_box.add_child(_make_slot(ability_id, _slot_ids.size()))
+	var count := 0
+	if manager != null:
+		for ability_id in manager.player_ability_ids():
+			if count >= TOOLBAR_MAX_SLOTS:
+				break
+			count += 1
+			_slot_ids.append(ability_id)
+			_slot_box.add_child(_make_slot(ability_id, count))
+	# Crop the 9-cell strip to the equipped count and size the bar to
+	# match — every cell is pixel-identical so any width tiles cleanly.
+	var cells := mini(count, TOOLBAR_MAX_SLOTS)
+	_toolbar.custom_minimum_size = Vector2(
+		cells * TOOLBAR_SLOT_PX, TOOLBAR_SLOT_PX)
+	if cells <= 0:
+		if _toolbar_tex != null:
+			_toolbar_tex.texture = null
+	elif _toolbar_tex != null and _toolbar_base_tex != null:
+		var atlas := AtlasTexture.new()
+		atlas.atlas = _toolbar_base_tex
+		atlas.region = Rect2(0.0, 0.0,
+			cells * TOOLBAR_CELL_PX, TOOLBAR_CELL_PX)
+		_toolbar_tex.texture = atlas
 
 func _make_slot(ability_id: StringName, index: int) -> Button:
 	var button := AbilitySlotButton.new()
@@ -577,16 +638,16 @@ func _make_slot(ability_id: StringName, index: int) -> Button:
 	PixelUi.nearest(button)
 
 	var icon := TextureRect.new()
-	icon.texture = PixelUi.placeholder_icon(ability_id)
+	icon.texture = _skill_icon_texture(ability_id)
 	icon.custom_minimum_size = Vector2(SLOT_ICON_SIZE, SLOT_ICON_SIZE)
 	icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	icon.set_anchors_preset(Control.PRESET_CENTER)
 	icon.offset_left = -SLOT_ICON_SIZE * 0.5
-	icon.offset_top = -SLOT_ICON_SIZE * 0.5 - 2.0
+	icon.offset_top = -SLOT_ICON_SIZE * 0.5
 	icon.offset_right = SLOT_ICON_SIZE * 0.5
-	icon.offset_bottom = SLOT_ICON_SIZE * 0.5 - 2.0
+	icon.offset_bottom = SLOT_ICON_SIZE * 0.5
 	PixelUi.nearest(icon)
 	button.add_child(icon)
 	_slot_icons.append(icon)
@@ -595,11 +656,11 @@ func _make_slot(ability_id: StringName, index: int) -> Button:
 	number.text = str(index)
 	PixelUi.style_label(number, PixelUi.TEXT_DIM, SLOT_FONT_SIZE)
 	number.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	number.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
-	number.offset_left = 2.0
-	number.offset_top = -11.0
-	number.offset_right = 14.0
-	number.offset_bottom = -2.0
+	number.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	number.offset_left = 1.0
+	number.offset_top = 1.0
+	number.offset_right = 10.0
+	number.offset_bottom = 10.0
 	button.add_child(number)
 	_slot_numbers.append(number)
 
@@ -608,10 +669,10 @@ func _make_slot(ability_id: StringName, index: int) -> Button:
 	PixelUi.style_label(uses, Color(1.0, 0.85, 0.4), SLOT_FONT_SIZE)
 	uses.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	uses.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	uses.offset_left = -14.0
-	uses.offset_top = -11.0
-	uses.offset_right = -2.0
-	uses.offset_bottom = -2.0
+	uses.offset_left = -11.0
+	uses.offset_top = -10.0
+	uses.offset_right = -1.0
+	uses.offset_bottom = -1.0
 	uses.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	button.add_child(uses)
 	_slot_uses.append(uses)
@@ -625,9 +686,9 @@ func _make_slot(ability_id: StringName, index: int) -> Button:
 	PixelUi.style_label(cost, Color(0.55, 0.75, 1.0), SLOT_FONT_SIZE)
 	cost.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	cost.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	cost.offset_left = -16.0
+	cost.offset_left = -14.0
 	cost.offset_top = 1.0
-	cost.offset_right = -2.0
+	cost.offset_right = -1.0
 	cost.offset_bottom = 10.0
 	cost.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	button.add_child(cost)
@@ -645,30 +706,33 @@ func _make_slot(ability_id: StringName, index: int) -> Button:
 	_slot_buttons.append(button)
 	return button
 
-## Square slot stylebox. selected = bright border (armed for
-## targeting); dimmed = desaturated for hard-unavailable states.
+## Slot chrome sits ON the toolbar strip, so fills stay transparent —
+## hover lifts with a faint white wash, unusable dims the cell.
+## selected = bright border (armed for targeting).
 func _slot_style(dimmed: bool, hovered := false) -> StyleBoxFlat:
-	var bg := Color(0.13, 0.12, 0.18, 0.9) if not dimmed \
-		else Color(0.08, 0.08, 0.11, 0.75)
+	var bg := Color(0.0, 0.0, 0.0, 0.0)
 	if hovered and not dimmed:
-		bg = bg.lightened(0.15)
-	var border := Color(0.55, 0.5, 0.4, 0.85) if not dimmed \
-		else Color(0.3, 0.28, 0.35, 0.6)
+		bg = Color(1.0, 1.0, 1.0, 0.10)
+	elif dimmed:
+		bg = Color(0.0, 0.0, 0.0, 0.72)
+	var border := Color(1.0, 1.0, 1.0, 0.0)
+	if dimmed:
+		border = Color(0.0, 0.0, 0.0, 0.45)
 	var style := StyleBoxFlat.new()
 	style.bg_color = bg
 	style.border_color = border
 	style.set_border_width_all(1)
 	style.set_corner_radius_all(0)
 	style.anti_aliasing = false
-	style.content_margin_left = 2.0
-	style.content_margin_right = 2.0
-	style.content_margin_top = 2.0
-	style.content_margin_bottom = 2.0
+	style.content_margin_left = 1.0
+	style.content_margin_right = 1.0
+	style.content_margin_top = 1.0
+	style.content_margin_bottom = 1.0
 	return style
 
 func _slot_style_selected() -> StyleBoxFlat:
 	var style := _slot_style(false)
-	style.border_color = Color(1.0, 0.85, 0.4, 1.0)
+	style.border_color = Color(1.0, 1.0, 1.0, 1.0)
 	style.set_border_width_all(2)
 	return style
 
@@ -699,6 +763,10 @@ func _refresh_slot_states(my_turn: bool, busy: bool, _pc: Combatant) -> void:
 			_slot_style_selected() if selected else _slot_style(true))
 		_slot_uses[i].text = str(uses_left) if uses_left >= 0 else ""
 		_slot_uses[i].visible = uses_left >= 0
+		# Dead slots (no uses left, not your turn, etc.) also darken
+		# the icon itself — the stylebox wash alone reads too light.
+		_slot_icons[i].modulate = Color(0.45, 0.45, 0.5) if unusable \
+			else Color.WHITE
 
 ## Compact structured tooltip: name, damage, range, description and
 ## a live usability line — all read from AbilityCatalog + skillset.
@@ -853,10 +921,10 @@ func _refresh_effects() -> void:
 		return
 	var parts: Array[String] = []
 	if skillset.drowsiness_bonus > 0:
-		parts.append("Somnolencia: next attack +%d" % skillset.drowsiness_bonus)
+		parts.append("Drowsiness: next attack +%d" % skillset.drowsiness_bonus)
 	if skillset.hope_unlocked():
 		var done := skillset.turns_completed % CombatSkillset.HOPE_EVERY_TURNS
-		parts.append("Esperanza: %d/%d" % [done, CombatSkillset.HOPE_EVERY_TURNS])
+		parts.append("Hope: %d/%d" % [done, CombatSkillset.HOPE_EVERY_TURNS])
 	_effects.text = "   ".join(parts)
 
 func format_reason(reason: StringName) -> String:
@@ -908,7 +976,7 @@ func show_result(text: String) -> void:
 	var orb_center := _orb.get_global_rect().get_center()
 	var hg_center := _hg.get_global_rect().get_center()
 	_panel.visible = false
-	_hotbar.visible = false
+	_toolbar.visible = false
 	_orb.visible = false
 	_play_leave_combat(ORB_BREAK_DIR, orb_center, ORB_SIZE)
 	_play_leave_combat(HG_BREAK_DIR, hg_center, HG_SIZE)
