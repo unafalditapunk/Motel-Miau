@@ -255,11 +255,11 @@ func _test_frenzy() -> void:
 		"frenzy beyond range 1 must fail: %s" % str(far))
 
 func _test_putrid_phlegm() -> void:
-	# Range 3 boundary: place foe at Chebyshev distance 3.
+	# Diamond range 4 boundary: Manhattan distance exactly 4.
 	var s := CombatSession.new()
 	s.setup(_cg)
 	var a := _mk(&"a", &"heroes", Vector2i(2, 4))
-	var b := _mk(&"b", &"foes", Vector2i(5, 4))
+	var b := _mk(&"b", &"foes", Vector2i(6, 4))
 	s.add_combatant(a)
 	s.add_combatant(b)
 	s.start()
@@ -267,13 +267,29 @@ func _test_putrid_phlegm() -> void:
 	r.setup(s)
 	a.skillset = CombatSkillset.debug_full()
 	var res := r.use_ability(&"a", &"b", &"putrid_phlegm")
-	_expect(res["ok"], "phlegm at range 3 should succeed: %s" % str(res))
+	_expect(res["ok"], "phlegm at diamond range 4 should succeed: %s" % str(res))
 	_expect(res["damage"] == 1 and b.hp == 9, "phlegm must deal exactly 1")
-	# Distance 4 fails.
+	# Diamond corner: Chebyshev 3 but Manhattan 4 still lands; a
+	# Chebyshev-in-range/Manhattan-out cell ((3,3) offset = 6) fails.
+	var s3 := CombatSession.new()
+	s3.setup(_cg)
+	var a3 := _mk(&"a", &"heroes", Vector2i(2, 4))
+	var b3 := _mk(&"b", &"foes", Vector2i(5, 7))
+	s3.add_combatant(a3)
+	s3.add_combatant(b3)
+	s3.start()
+	var r3 := CombatActionResolver.new()
+	r3.setup(s3)
+	a3.skillset = CombatSkillset.debug_full()
+	var corner := r3.use_ability(&"a", &"b", &"putrid_phlegm")
+	_expect(not corner["ok"] and corner["reason"] == &"out_of_range",
+		"phlegm diamond corner (Chebyshev 3, Manhattan 6) must fail: %s"
+		% str(corner))
+	# Distance 5 fails.
 	var s2 := CombatSession.new()
 	s2.setup(_cg)
 	var a2 := _mk(&"a", &"heroes", Vector2i(2, 4))
-	var b2 := _mk(&"b", &"foes", Vector2i(6, 4))
+	var b2 := _mk(&"b", &"foes", Vector2i(7, 4))
 	s2.add_combatant(a2)
 	s2.add_combatant(b2)
 	s2.start()
@@ -282,7 +298,7 @@ func _test_putrid_phlegm() -> void:
 	a2.skillset = CombatSkillset.debug_full()
 	var far := r2.use_ability(&"a", &"b", &"putrid_phlegm")
 	_expect(not far["ok"] and far["reason"] == &"out_of_range",
-		"phlegm at range 4 must fail: %s" % str(far))
+		"phlegm at range 5 must fail: %s" % str(far))
 	_expect(not a2.act_used, "failed ability must not consume the Act")
 
 # ------------------------------------------------------------------

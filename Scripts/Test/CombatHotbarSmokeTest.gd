@@ -152,6 +152,7 @@ func _run_checks() -> void:
 	_test_number_key_targeting()
 	_test_out_of_range_rejected()
 	_test_escape_cancels()
+	_test_cancel_on_invalid_confirm()
 	_test_drowsiness_key()
 	_test_bonus_damage_via_hotbar()
 	_test_ability_time_costs()
@@ -218,11 +219,13 @@ func _test_out_of_range_rejected() -> void:
 	var hp_before: int = ec.hp
 	_manager.handle_world_click(_enemy_cell())
 	_expect(ec.hp == hp_before, "out-of-range click must not deal damage")
-	_expect(ui.armed_ability == &"frenzy",
-		"failed targeting should keep the ability armed")
-	# Teleport both combatants adjacent, then the same click works.
+	_expect(ui.armed_ability == &""
+		and ui.target_mode == CombatUI.TargetMode.IDLE,
+		"invalid click should deselect the skill")
+	# Re-arm, teleport adjacent, then the same click works.
+	ui._unhandled_input(_key(KEY_1))
 	_manager.session.move_combatant_to(pc, _w(Vector2i(4, 5)), 0)
-	_manager.session.move_combatant_to(ec, _w(Vector2i(5, 4)), 0)
+	_manager.session.move_combatant_to(ec, _w(Vector2i(5, 5)), 0)
 	_manager.handle_world_click(_enemy_cell())
 	_expect(ec.hp == hp_before - 2, "adjacent frenzy should deal 2")
 	_pass_turn()
@@ -239,6 +242,30 @@ func _test_escape_cancels() -> void:
 	_expect(ui.target_mode == CombatUI.TargetMode.IDLE
 		and ui.armed_ability == &"",
 		"escape should cancel targeting")
+
+func _test_cancel_on_invalid_confirm() -> void:
+	var ui := _ui()
+	var session := _manager.session
+	var ec := _manager.enemy_combatant()
+	# Park the foe far outside Frenzy's range — arming still works
+	# (the preview shows), but there is nothing valid to confirm.
+	session.move_combatant_to(ec, _w(Vector2i(0, 0)), 0)
+	ui._unhandled_input(_key(KEY_1))
+	_expect(ui.armed_ability == &"frenzy", "frenzy should arm")
+	# Re-press with no valid target: deselect instead of staying
+	# armed on an error.
+	ui._unhandled_input(_key(KEY_1))
+	_expect(ui.target_mode == CombatUI.TargetMode.IDLE
+		and ui.armed_ability == &"",
+		"confirm with no valid target should deselect")
+	# Same via a world click that hits no valid target cell.
+	ui._unhandled_input(_key(KEY_1))
+	_manager.handle_world_click(_w(Vector2i(0, 0)))
+	_expect(ui.target_mode == CombatUI.TargetMode.IDLE
+		and ui.armed_ability == &"",
+		"click on invalid cell should deselect")
+	# Restore a deterministic board for the next test.
+	session.move_combatant_to(ec, _w(Vector2i(5, 5)), 0)
 
 func _test_drowsiness_key() -> void:
 	var ui := _ui()
@@ -324,7 +351,7 @@ func _test_ability_time_costs() -> void:
 				ui._slot_costs[2].text])
 	# Deterministic adjacency for the execution checks.
 	session.move_combatant_to(pc, _w(Vector2i(4, 5)), 0)
-	session.move_combatant_to(ec, _w(Vector2i(5, 4)), 0)
+	session.move_combatant_to(ec, _w(Vector2i(5, 5)), 0)
 	# Successful Frenzy consumes exactly its catalog cost.
 	var t0: float = _manager.turn_time_left
 	var hp0: int = ec.hp
@@ -344,14 +371,15 @@ func _test_ability_time_costs() -> void:
 	_expect(ec.hp == hp1, "out-of-range phlegm must not deal damage")
 	_expect(is_equal_approx(_manager.turn_time_left, t1),
 		"failed ability must not consume time")
-	_expect(ui.armed_ability == &"putrid_phlegm",
-		"failed use should keep the slot armed")
+	_expect(ui.armed_ability == &""
+		and ui.target_mode == CombatUI.TargetMode.IDLE,
+		"invalid click should deselect the skill")
 	_expect(_manager._pending_ability_fx == &"",
 		"failed ability must not leak its VFX tint")
 	# Insufficient time refuses before the resolver: Frenzy costs 2s
 	# but only 1.5 remain — the slot can't even arm, and a direct
 	# manager call rejects with no_time, no damage, no clock change.
-	session.move_combatant_to(ec, _w(Vector2i(5, 4)), 0)
+	session.move_combatant_to(ec, _w(Vector2i(5, 5)), 0)
 	ui._unhandled_input(_key(KEY_ESCAPE))
 	_manager.turn_time_left = 1.5
 	ui._unhandled_input(_key(KEY_1))
@@ -420,7 +448,7 @@ func _test_target_tiles() -> void:
 	# Deterministic adjacency, then arm Frenzy: the foe's cell gets
 	# the enemy target tile.
 	session.move_combatant_to(pc, _w(Vector2i(4, 5)), 0)
-	session.move_combatant_to(ec, _w(Vector2i(5, 4)), 0)
+	session.move_combatant_to(ec, _w(Vector2i(5, 5)), 0)
 	ui._unhandled_input(_key(KEY_1))
 	_manager._update_move_hover_at(_w(Vector2i(4, 5)))
 	var foe_pos: Vector2 = _manager._cell_canvas_pos(ec.cell)
@@ -440,7 +468,7 @@ func _test_target_tiles() -> void:
 			saw_any = true
 	_expect(not saw_any, "out-of-range foe must not be tiled")
 	# Restore adjacency and disarm before the self-ability checks.
-	session.move_combatant_to(ec, _w(Vector2i(5, 4)), 0)
+	session.move_combatant_to(ec, _w(Vector2i(5, 5)), 0)
 	ui._unhandled_input(_key(KEY_ESCAPE))
 	# Somnolencia arms ALLY mode: the player's own cell gets the
 	# ally target tile.
@@ -477,6 +505,21 @@ func _test_victory_hides_hotbar() -> void:
 	ui._unhandled_input(_key(KEY_1))
 	_manager.handle_world_click(_enemy_cell())
 	_expect(_manager.session == null, "lethal hit should end the encounter")
+	# The encounter-ending blow must still launch the "-2" time-cost
+	# sprite group — the resolver flips the session before
+	# _consume_action_time runs, so this guards the post-teardown
+	# spawn path.
+	var time_costs := 0
+	var textured := 0
+	if _manager.vfx != null:
+		for child in _manager.vfx.get_children():
+			if child.name == &"TimeCost":
+				time_costs += 1
+				for node in child.find_children("*", "Sprite2D", true, false):
+					if (node as Sprite2D).texture != null:
+						textured += 1
+	_expect(time_costs > 0, "lethal hit should spawn the time-cost sprite")
+	_expect(textured >= 4, "time-cost glyphs should have textures")
 	_expect(not ui._hotbar.visible, "hotbar should hide after victory")
 	_expect(not ui.is_combat_visible(), "combat UI should hide")
 

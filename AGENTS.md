@@ -52,6 +52,11 @@ Turn-based combat lives in `Scripts/Combat/`:
   (ordered world-cell route incl. both endpoints, deterministic
   tie-break via BFS discovery order; shares `_search` with
   get_reachable_cells so rules can't diverge), Chebyshev distance,
+  `get_range_distance`/`get_range_cells` (per-ability `range_shape`:
+  "square" Chebyshev default, "diamond" Manhattan — Desenfreno and
+  Gargaja pútrida use diamond so their previews/targeting draw as
+  iso diamonds; note diamond range 1 = orthogonal adjacency only,
+  diagonals don't count),
   logical grid LOS, radius/line/cross AoE. All cells are WORLD cells
   (`room.cell_origin + local`); elevation = cell surface.
 - `Combatant`/`CombatSession`/`CombatActionResolver` (RefCounted):
@@ -90,8 +95,9 @@ Turn-based combat lives in `Scripts/Combat/`:
   1-9 + click select; `AbilitySlotButton` inner class builds a
   structured custom tooltip; Esc cancels targeting; the armed slot
   keeps its highlight until another pick or a successful use) plus
-  a compact info panel TOP-CENTER (round/turn/HP, End Turn,
-  status, Somnolencia/Esperanza effects). Abilities are TWO-STEP:
+  a compact info panel TOP-LEFT (round/turn/HP, status,
+  Somnolencia/Esperanza effects — no End Turn button; Space ends
+  the turn). Abilities are TWO-STEP:
   press/click arms a targeting mode — ATTACK for enemy abilities
   (range>0; only VALID targets — alive, in range, LOS — get the
   `enemy_target_cell_tile` marker via `_armed_valid_targets`, and
@@ -125,6 +131,18 @@ Turn-based combat lives in `Scripts/Combat/`:
   and `&"ability"` reads the catalog's `time_cost` field (phase 3:
   Frenzy 2s, Phlegm 3s, Drowsiness 1s, Hope 0s passive, Sacrifice
   4s; passives always price 0).
+  `TurnCountdown` (Scripts/Combat, Node2D child of CombatManager,
+  world space) is a second diegetic readout: digit sprites from
+  `Assets/UI/Sprites/time numbers/number_0-9.png` float above the
+  player's head (`HEAD_LIFT` px) as an iso staircase — tens up-left,
+  ones down-right along `DIGIT_STEP` (+16,+8), single digits
+  centered — each with a dark shadow sprite, NEAREST filtering, and
+  a red pulse under `URGENT_SECONDS` (5s). Digit changes play a
+  per-digit slot-machine roll (`DigitSlot` inner class, ~0.22s,
+  0.45s roll-in on each new player turn); textures only swap during
+  rolls/settles, never rebuilt per frame. Visible only while
+  `player_turn_active()` and `turn_time_left >= 0` — the hourglass
+  stays as the persistent corner display.
   `player_move_to` prices the move from the validated path length
   BEFORE the resolver (`_insufficient_time` → `&"no_time"`, nothing
   consumed) and `_consume_action_time` runs only on `ok` — failed/
@@ -191,7 +209,14 @@ Turn-based combat lives in `Scripts/Combat/`:
   (and suppresses the melee slash), little_sacrifice=dark red big —
   and `vfx.play_ability` adds the themed flourish (phlegm lobbed
   projectile, drowsiness staggered Z's + blue pulse, sacrifice
-  self-flash). `combatant_defeated` spawns death wisps. Esperanza
+  self-flash). `combatant_defeated` spawns death wisps. Time spent
+  is NOT a FloatText: `_consume_action_time` calls
+  `vfx.play_time_cost(cost, player)`, which floats a "-N"/"+N"
+  sprite group (minus/plus symbol + `time numbers/` digits chained
+  along the +16,+8 iso step, amber tint, shadow copies, one rising
+  tween for the whole group) above the player's head at
+  `TurnCountdown.HEAD_LIFT`; a negative cost shows the plus symbol
+  for future refunds. Esperanza
   heals are caught in `_on_turn_changed` by diffing `_prev_player_hp`
   → green "+N". `WorldCamera.add_shake(amount)` drives a decaying
   `offset` jitter rewritten every _process frame; `_hit_stop` dips

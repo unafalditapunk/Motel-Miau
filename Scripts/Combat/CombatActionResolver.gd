@@ -139,7 +139,8 @@ func use_ability(actor_id: StringName, target_id: StringName,
 			return _fail(&"target_defeated", &"ability", actor_id, target_id)
 		if target.team == actor.team:
 			return _fail(&"same_team", &"ability", actor_id, target_id)
-		var dist := CombatGrid.get_distance(actor.cell, target.cell)
+		var dist := CombatGrid.get_range_distance(actor.cell, target.cell,
+			StringName(def.get("range_shape", &"square")))
 		if dist < 1 or dist > ability_range:
 			return _fail(&"out_of_range", &"ability", actor_id, target_id)
 		if bool(def.get("needs_los", false)):

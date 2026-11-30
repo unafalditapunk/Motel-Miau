@@ -13,7 +13,9 @@ extends RefCounted
 ##   kind          StringName — "active" | "passive" | "ultimate"
 ##   is_attack     bool      — consumes the Drowsiness damage bonus
 ##   damage        int       — damage dealt to the target (0 = none)
-##   range         int       — Chebyshev cells (0 = self/no target)
+##   range         int       — cells (0 = self/no target)
+##   range_shape   StringName — "square" (Chebyshev, default) or
+##                 "diamond" (Manhattan — isometric diamond)
 ##   needs_los     bool      — requires line of sight to target
 ##   self_damage   int       — damage the caster takes on use
 ##   ends_turn     bool      — the action consumes the whole turn
@@ -34,6 +36,7 @@ const ABILITIES := {
 		"is_attack": true,
 		"damage": 2,
 		"range": 1,
+		"range_shape": &"diamond",
 		"needs_los": true,
 		"self_damage": 0,
 		"ends_turn": false,
@@ -48,14 +51,15 @@ const ABILITIES := {
 		"kind": &"active",
 		"is_attack": true,
 		"damage": 1,
-		"range": 3,
+		"range": 4,
+		"range_shape": &"diamond",
 		"needs_los": true,
 		"self_damage": 0,
 		"ends_turn": false,
 		"time_cost": 3.0,
 		"max_uses": 0,
 		"unlock_level": 2,
-		"description": "Deals 1 damage to one enemy within 3 cells.",
+		"description": "Deals 1 damage to one enemy within 4 cells.",
 	},
 	&"drowsiness": {
 		"discipline": MUTANT_CURSED,

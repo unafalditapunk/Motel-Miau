@@ -3,7 +3,8 @@ extends CanvasLayer
 
 ## Combat interface: a Minecraft-style ability hotbar centered at the
 ## bottom of the screen, plus a compact information panel anchored
-## bottom-right (round/turn, HP, End Turn, status, effects). Movement
+## top-left (round/turn, HP, status, effects — Space ends the turn,
+## no button). Movement
 ## is hover-driven: hovering the avatar reveals reachable cells and
 ## clicking one walks there — no Move button.
 ## All actions route through CombatManager, which routes them through
@@ -64,18 +65,28 @@ const HG_SIZE := 88.0
 ## per frame and cropping would jitter the sprite.
 const HG_RESET_DIR := "res://Assets/UI/Sprites/hourglass/animations/Resetting/"
 const HG_RESET_FPS := 24.0
+## "Leave Combat" break clips: a skeleton hand smashes each widget.
+## Played once at the orb/hourglass screen positions on encounter
+## end — 9 frames named NNN-frame-NNN.png, 64x64 source art.
+const ORB_BREAK_DIR := "res://Assets/UI/Sprites/health orb/animations/Leave Combat/"
+const HG_BREAK_DIR := "res://Assets/UI/Sprites/hourglass/animations/Leave Combat/"
+const BREAK_FPS := 12.0
+const BREAK_ART_SIZE := 64.0
 
 var manager: CombatManager
 var target_mode := TargetMode.IDLE
 ## Ability armed for ATTACK-mode click targeting; &"" = none.
 var armed_ability: StringName = &""
+## Ability under the cursor (hotbar hover) — CombatManager previews
+## its range/valid cells without arming it; &"" = nothing hovered.
+var hovered_ability: StringName = &""
 
 var _panel: PanelContainer
 var _title: Label
 var _hp: Label
 var _status: Label
 var _result: Label
-var _end_btn: Button
+
 var _effects: Label
 var _prompt: AnimatedSprite2D
 var _result_left := 0.0
@@ -131,16 +142,18 @@ func _build() -> void:
 	# ------------------------------------------------------------------
 	# Combat information panel — top-center, compact.
 	# ------------------------------------------------------------------
+	# Compact top-left readout — deliberately off-center so it
+	# doesn't sit on the battlefield's middle.
 	_panel = PanelContainer.new()
-	_panel.anchor_left = 0.5
-	_panel.anchor_right = 0.5
+	_panel.anchor_left = 0.0
+	_panel.anchor_right = 0.0
 	_panel.anchor_top = 0.0
 	_panel.anchor_bottom = 0.0
-	_panel.offset_left = -100.0
-	_panel.offset_right = 100.0
+	_panel.offset_left = 8.0
+	_panel.offset_right = 148.0
 	_panel.offset_top = 8.0
-	_panel.offset_bottom = 104.0
-	_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_panel.offset_bottom = 84.0
+	_panel.grow_horizontal = Control.GROW_DIRECTION_END
 	_panel.grow_vertical = Control.GROW_DIRECTION_END
 	PixelUi.style_panel(_panel)
 	_panel.visible = false
@@ -148,11 +161,11 @@ func _build() -> void:
 
 	var margin := MarginContainer.new()
 	for side in [&"margin_left", &"margin_right", &"margin_top", &"margin_bottom"]:
-		margin.add_theme_constant_override(side, 8)
+		margin.add_theme_constant_override(side, 5)
 	_panel.add_child(margin)
 
 	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 4)
+	box.add_theme_constant_override("separation", 3)
 	margin.add_child(box)
 
 	_title = Label.new()
@@ -162,21 +175,6 @@ func _build() -> void:
 	_hp = Label.new()
 	PixelUi.style_label(_hp, PixelUi.TEXT_COLOR, 10, true)
 	box.add_child(_hp)
-
-	var btn_row := HBoxContainer.new()
-	btn_row.add_theme_constant_override("separation", 6)
-	box.add_child(btn_row)
-
-	_end_btn = Button.new()
-	_end_btn.text = "End Turn"
-	# FOCUS_NONE: a focused button would swallow Space (ui_accept)
-	# before _unhandled_input sees it.
-	_end_btn.focus_mode = Control.FOCUS_NONE
-	PixelUi.style_button(_end_btn, true)
-	_end_btn.pressed.connect(func() -> void:
-		if manager != null:
-			manager.player_end_turn())
-	btn_row.add_child(_end_btn)
 
 	_effects = Label.new()
 	PixelUi.style_label(_effects, PixelUi.TEXT_DIM, 8, true)
@@ -315,6 +313,7 @@ func _build() -> void:
 func begin() -> void:
 	target_mode = TargetMode.IDLE
 	armed_ability = &""
+	hovered_ability = &""
 	_status.text = ""
 	_result.visible = false
 	_result_left = 0.0
@@ -333,6 +332,7 @@ func hide_ui() -> void:
 	_result_left = 0.0
 	target_mode = TargetMode.IDLE
 	armed_ability = &""
+	hovered_ability = &""
 
 func is_combat_visible() -> bool:
 	return _panel != null and _panel.visible
@@ -363,7 +363,6 @@ func refresh() -> void:
 	var busy: bool = manager.player_visual_busy()
 	var my_turn := session.state == CombatSession.State.ACTIVE \
 		and current != null and current.id == CombatManager.PLAYER_ID
-	_end_btn.disabled = not my_turn or busy
 	_refresh_slot_states(my_turn, busy, pc)
 	_refresh_effects()
 	manager.refresh_highlights()
@@ -523,6 +522,12 @@ func _make_slot(ability_id: StringName, index: int) -> Button:
 	button.tooltip_text = _slot_tooltip_text(ability_id)
 	var aid: StringName = ability_id
 	button.pressed.connect(func() -> void: _on_slot_pressed(aid))
+	# Hover previews the skill's range/valid cells (read by
+	# CombatManager._update_move_hover); press still arms it.
+	button.mouse_entered.connect(func() -> void: hovered_ability = aid)
+	button.mouse_exited.connect(func() -> void:
+		if hovered_ability == aid:
+			hovered_ability = &"")
 	_slot_buttons.append(button)
 	return button
 
@@ -784,12 +789,47 @@ func format_reason(reason: StringName) -> String:
 ## Brief end-of-encounter banner; the combat state is already torn
 ## down, this is purely cosmetic and self-hides.
 func show_result(text: String) -> void:
+	# Capture widget centers before hiding — the Leave Combat break
+	# clips replay at exactly those screen spots.
+	var orb_center := _orb.get_global_rect().get_center()
+	var hg_center := _hg.get_global_rect().get_center()
 	_panel.visible = false
 	_hotbar.visible = false
 	_orb.visible = false
+	_play_leave_combat(ORB_BREAK_DIR, orb_center, ORB_SIZE)
+	_play_leave_combat(HG_BREAK_DIR, hg_center, HG_SIZE)
 	_result.text = text
 	_result.visible = true
 	_result_left = RESULT_SECONDS
+
+## Plays a Leave Combat break clip once, centered on `center` and
+## scaled so the 64px art matches the widget's on-screen height.
+## Self-frees when the clip finishes; missing art is a silent no-op
+## (headless-safe, same exists() guard style as the other loaders).
+func _play_leave_combat(dir: String, center: Vector2,
+		display_size: float) -> void:
+	var frames := SpriteFrames.new()
+	frames.add_animation(&"leave")
+	var i := 1
+	while ResourceLoader.exists("%s%03d-frame-%03d.png" % [dir, i, i]):
+		frames.add_frame(&"leave",
+			load("%s%03d-frame-%03d.png" % [dir, i, i]))
+		i += 1
+	if frames.get_frame_count(&"leave") == 0:
+		return
+	frames.set_animation_speed(&"leave", BREAK_FPS)
+	frames.set_animation_loop(&"leave", false)
+	var sprite := AnimatedSprite2D.new()
+	sprite.name = "LeaveCombat"
+	sprite.sprite_frames = frames
+	sprite.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	sprite.centered = true
+	sprite.position = center
+	if BREAK_ART_SIZE > 0.0:
+		sprite.scale = Vector2.ONE * (display_size / BREAK_ART_SIZE)
+	add_child(sprite)
+	sprite.play(&"leave")
+	sprite.animation_finished.connect(sprite.queue_free)
 
 func set_prompt(screen_pos: Vector2, shown: bool) -> void:
 	_prompt.visible = shown
@@ -950,8 +990,8 @@ func _handle_hotbar_key(key_event: InputEventKey) -> void:
 	if not key_event.pressed or key_event.echo:
 		return
 	if key_event.keycode == KEY_SPACE:
-		# Space passes the turn — same guard chain as the End Turn
-		# button (active session, player's turn, no walk in flight).
+		# Space passes the turn (active session, player's turn, no
+		# walk in flight — guarded inside player_end_turn).
 		if manager != null:
 			manager.player_end_turn()
 		get_viewport().set_input_as_handled()

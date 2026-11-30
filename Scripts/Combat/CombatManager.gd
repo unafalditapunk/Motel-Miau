@@ -42,6 +42,10 @@ const ALLY_TARGET_TILE_PATH := "res://Assets/Sprites/Combat/Tiles/ally_target_ce
 ## Walkable-cell markers shown for the ENEMY under the cursor — the
 ## foe-side mirror of the player's own-cell hover.
 const ENEMY_PATH_TILE_PATH := "res://Assets/Sprites/Combat/Tiles/enemy_preview_walkable_path_cell_tile.png"
+## Skill preview: hovering a hotbar slot (or the armed ability)
+## lays this tile on every in-range cell plus the enemy tile on
+## genuinely valid targets.
+const SKILL_PREVIEW_TILE_PATH := "res://Assets/Sprites/Combat/Tiles/skill_preview_cell_tile.png"
 ## Chebyshev distance from the hovered cell to an enemy that still
 ## counts as "hovering the enemy" — sprites are ~2 cells tall, so the
 ## cursor can sit a cell or two above the foe's logical cell.
@@ -85,6 +89,7 @@ var resolver: CombatActionResolver
 var combat_grid: CombatGrid
 var ui: CombatUI
 var highlights: CombatHighlights
+var countdown: TurnCountdown
 ## Procedural combat effects (slashes, impacts, float texts, lunges).
 var vfx: CombatVfx
 var _camera: WorldCamera
@@ -137,6 +142,7 @@ var _path_tile: Texture2D
 var _enemy_target_tile: Texture2D
 var _ally_target_tile: Texture2D
 var _enemy_path_tile: Texture2D
+var _skill_preview_tile: Texture2D
 ## Ambient wander state. wander_enabled is only set by
 ## spawn_prototype_enemy (the real game path) so test fixtures that
 ## call spawn_enemy_at directly never move on their own.
@@ -165,9 +171,14 @@ func _ready() -> void:
 	_enemy_target_tile = _load_tile(ENEMY_TARGET_TILE_PATH)
 	_ally_target_tile = _load_tile(ALLY_TARGET_TILE_PATH)
 	_enemy_path_tile = _load_tile(ENEMY_PATH_TILE_PATH)
+	_skill_preview_tile = _load_tile(SKILL_PREVIEW_TILE_PATH)
 	vfx = CombatVfx.new()
 	vfx.name = "CombatVfx"
 	add_child(vfx)
+	countdown = TurnCountdown.new()
+	countdown.name = "TurnCountdown"
+	countdown.manager = self
+	add_child(countdown)
 
 static func _load_tile(path: String) -> Texture2D:
 	# exists() guard: load() logs an engine error per missing file.
@@ -513,7 +524,9 @@ func _on_combatant_moved(combatant: Combatant, from: Vector2i,
 	# A battle-intro drop tween still falling would fight the walk —
 	# kill it so the move animation owns the position.
 	if vfx != null:
-		vfx.cancel_drop(_combatant_node(combatant.id))
+		var moved_node := _combatant_node(combatant.id)
+		vfx.cancel_drop(moved_node)
+		vfx.cancel_flinch(moved_node)
 	if combatant.id == PLAYER_ID and player != null and player.room != null:
 		if _pending_player_path.size() > 1:
 			# resolver.move already committed the logical destination;
@@ -615,7 +628,22 @@ func _combat_feedback(actor: Combatant, target: Combatant,
 	vfx.play_impact(target_pos, impact_color, big)
 	vfx.spawn_damage_number(target_pos, damage,
 		Color(1.0, 0.45, 0.4) if target.id == PLAYER_ID
-		else Color(1.0, 0.95, 0.75))
+		else Color(1.0, 0.8, 0.35))
+	# Target flinch: jolt directly away from the attacker. Skipped
+	# while the target's own walk owns `position` (same guard the
+	# lunge uses for the actor) so the two never fight.
+	var target_node := _combatant_node(target.id)
+	var target_busy := false
+	if target_node is CombatEnemy:
+		target_busy = (target_node as CombatEnemy).is_moving()
+	elif target_node == player:
+		target_busy = player._is_moving
+	if target_node != null and is_instance_valid(target_node) \
+			and not target_busy:
+		var from_pos := actor_pos
+		if actor_node != null and is_instance_valid(actor_node):
+			from_pos = actor_node.position
+		vfx.play_flinch(target_node, from_pos)
 	_camera_shake(6.0 if big else 4.0)
 	_hit_stop()
 
@@ -1208,9 +1236,17 @@ func _insufficient_time(cost: float) -> bool:
 
 ## Deducts an accepted action's cost from the turn clock. Only
 ## called after the resolver reports ok — failures never reach it.
+## Also launches the floating "-N"/"+N" sprite feedback above the
+## player's head (a negative cost reads as a refund).
 func _consume_action_time(cost: float) -> void:
 	if player_turn_active():
 		turn_time_left = maxf(0.0, turn_time_left - cost)
+	# The sprite plays even when the action ended the encounter —
+	# the resolver flips the session to VICTORY/DEFEAT before this
+	# runs, so gating on player_turn_active() would swallow the
+	# last hit's feedback.
+	if vfx != null and player != null and is_instance_valid(player):
+		vfx.play_time_cost(cost, player)
 
 ## Reachable cells ignoring whose turn it is — the hover markers show
 ## the move set "any moment of the fight" per design. The BFS budget
@@ -1299,6 +1335,10 @@ func handle_world_click(world_cell: Vector2i) -> bool:
 					ui.set_target_mode(CombatUI.TargetMode.IDLE)
 			else:
 				ui.set_status("Select an enemy.")
+				# An armed skill clicked onto nothing valid drops
+				# its targeting — bare ATTACK mode stays armed.
+				if ui.armed_ability != &"":
+					ui.set_target_mode(CombatUI.TargetMode.IDLE)
 			return true
 	return false
 
@@ -1440,7 +1480,10 @@ func confirm_armed_ability() -> Dictionary:
 		return player_use_ability(ability_id, PLAYER_ID)
 	var targets := _armed_valid_targets()
 	if targets.is_empty():
+		# Confirm attempt with nothing valid to hit: drop the
+		# targeting instead of lingering armed on an error.
 		ui.set_status(ui.format_reason(&"invalid_target"))
+		ui.set_target_mode(CombatUI.TargetMode.IDLE)
 		return {"ok": false, "reason": &"invalid_target"}
 	var hover := ui.world_cell_at_mouse()
 	var best: Combatant = targets[0]
@@ -1464,27 +1507,43 @@ func _armed_ability_self_target() -> bool:
 ## the resolver's range/LOS checks so the target tiles only mark
 ## cells that can actually resolve.
 func _armed_valid_targets() -> Array[Combatant]:
+	var ability_id := ui.armed_ability if ui != null else &""
+	return _valid_targets_for(ability_id)
+
+## Living enemies that are legal targets for an explicit ability
+## (&"" = basic attack). Same per-combatant rules as _is_valid_target.
+func _valid_targets_for(ability_id: StringName) -> Array[Combatant]:
 	var result: Array[Combatant] = []
 	if session == null:
 		return result
 	for c in session.combatants:
-		if _is_valid_target(c):
+		if _is_valid_target_for(c, ability_id):
 			result.append(c)
 	return result
 
-## Single-combatant validity check against the armed ability's
+## Single-combatant validity check against the ARMED ability's
 ## range/LOS rules (basic attack = range 1 + LOS when nothing armed).
 func _is_valid_target(c: Combatant) -> bool:
+	var ability_id := ui.armed_ability if ui != null else &""
+	return _is_valid_target_for(c, ability_id)
+
+## Same check against an explicit ability — &"" means the basic
+## attack (range 1 + LOS). Used by both targeting and the skill
+## hover preview.
+func _is_valid_target_for(c: Combatant, ability_id: StringName) -> bool:
 	if c.team != ENEMY_TEAM or not c.is_alive() \
 			or _player_combatant == null or combat_grid == null:
 		return false
 	var max_range := 1
 	var need_los := true
-	if ui != null and ui.armed_ability != &"":
-		var def := AbilityCatalog.ability(ui.armed_ability)
+	var shape := &"square"
+	if ability_id != &"":
+		var def := AbilityCatalog.ability(ability_id)
 		max_range = int(def.get("range", 1))
 		need_los = bool(def.get("needs_los", false))
-	var dist := CombatGrid.get_distance(_player_combatant.cell, c.cell)
+		shape = StringName(def.get("range_shape", &"square"))
+	var dist := CombatGrid.get_range_distance(_player_combatant.cell,
+		c.cell, shape)
 	if dist < 1 or dist > max_range:
 		return false
 	if need_los and not combat_grid.has_line_of_sight(
@@ -1715,13 +1774,47 @@ func _update_move_hover_at(hover_cell: Vector2i) -> void:
 		if ui.target_mode == CombatUI.TargetMode.ATTACK \
 				and _is_valid_target(c):
 			attack_targets.append(c)
-	var sig := "%s|%s|%s|%s|%s|%s" % [str(hover_cell), str(player_cell),
-		str(ui.target_mode), str(ui.armed_ability), str(my_turn),
-		foe_sig + str(reachable.keys())]
+	var sig := "%s|%s|%s|%s|%s|%s|%s" % [str(hover_cell), str(player_cell),
+		str(ui.target_mode), str(ui.armed_ability), str(ui.hovered_ability),
+		str(my_turn), foe_sig + str(reachable.keys())]
 	if sig == _hover_sig:
 		return
 	_hover_sig = sig
 	var markers: Array = []
+	# Skill preview: hovering a hotbar slot previews THAT ability;
+	# otherwise the armed ability previews itself. Enemy abilities
+	# lay the skill tile on every in-range cell and the enemy tile
+	# on genuinely valid targets (skipped when ATTACK mode already
+	# marks the same set). Self abilities mark the player's cell —
+	# only on hover, since ALLY mode already tiles it when armed.
+	var preview_id := ui.hovered_ability
+	if preview_id == &"":
+		preview_id = ui.armed_ability
+	var preview_def := AbilityCatalog.ability(preview_id) \
+		if preview_id != &"" else {}
+	if not preview_def.is_empty() and _player_combatant != null \
+			and combat_grid != null:
+		var preview_range := int(preview_def.get("range", 0))
+		if preview_range <= 0:
+			if ui.armed_ability != preview_id:
+				markers.append(_cell_marker(player_cell,
+					_skill_preview_tile, Color(0.4, 0.7, 1.0, 0.4)))
+		else:
+			for cell in combat_grid.get_range_cells(
+					player_cell, preview_range,
+					StringName(preview_def.get("range_shape", &"square"))):
+				# No tiles on furniture/blocked cells — only cells
+				# the player's footprint could actually stand on.
+				if cell != player_cell and combat_grid.can_stand(
+						cell, _player_combatant.height):
+					markers.append(_cell_marker(cell, _skill_preview_tile,
+						Color(1, 1, 1, 0)))
+			var armed_attack := ui.target_mode == CombatUI.TargetMode.ATTACK \
+				and ui.armed_ability == preview_id
+			if not armed_attack:
+				for c in _valid_targets_for(preview_id):
+					markers.append(_cell_marker(c.cell, _enemy_target_tile,
+						Color(0.95, 0.3, 0.3, 0.4)))
 	if ui.target_mode == CombatUI.TargetMode.ALLY:
 		# Self/no-range ability armed: the player's own cell is the
 		# only valid target — mark it with the ally tile.

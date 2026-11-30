@@ -43,6 +43,8 @@ func _exercise_effects() -> void:
 	_vfx.play_lunge(dummy, target)
 	_vfx.spawn_damage_number(target, 3, Color.WHITE)
 	_vfx.spawn_heal_number(origin, 4)
+	_vfx.play_time_cost(2.0, dummy)
+	_vfx.play_time_cost(-3.0, dummy)
 	_vfx.play_death_wisp(target)
 	for ability_id in [&"frenzy", &"putrid_phlegm", &"drowsiness",
 			&"little_sacrifice"]:

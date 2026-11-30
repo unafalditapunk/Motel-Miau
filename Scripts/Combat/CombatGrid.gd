@@ -176,6 +176,16 @@ func get_path(from_cell: Vector2i, from_elevation: float, dest: Vector2i,
 static func get_distance(a: Vector2i, b: Vector2i) -> int:
 	return maxi(absi(a.x - b.x), absi(a.y - b.y))
 
+## Ability-range metric honoring the catalog's range_shape:
+## &"diamond" is Manhattan distance — on the isometric projection
+## |dx|+|dy| <= r draws as a true diamond; anything else falls back
+## to the Chebyshev square used by get_distance.
+static func get_range_distance(a: Vector2i, b: Vector2i,
+		shape: StringName) -> int:
+	if shape == &"diamond":
+		return absi(a.x - b.x) + absi(a.y - b.y)
+	return get_distance(a, b)
+
 # ------------------------------------------------------------------
 # Line of sight
 # ------------------------------------------------------------------
@@ -255,13 +265,20 @@ func _trace_cells(from_cell: Vector2i, to_cell: Vector2i) -> Dictionary:
 
 ## All footprint cells within Chebyshev radius of center.
 func get_radius_cells(center: Vector2i, radius: int) -> Array[Vector2i]:
+	return get_range_cells(center, radius, &"square")
+
+## Cells within `radius` of center under the given range_shape —
+## same metric as get_range_distance so previews match targeting.
+func get_range_cells(center: Vector2i, radius: int,
+		shape: StringName) -> Array[Vector2i]:
 	var result: Array[Vector2i] = []
 	if radius < 0 or not is_ready():
 		return result
 	for x in range(center.x - radius, center.x + radius + 1):
 		for y in range(center.y - radius, center.y + radius + 1):
 			var cell := Vector2i(x, y)
-			if get_distance(center, cell) <= radius and _has_cell(cell):
+			if get_range_distance(center, cell, shape) <= radius \
+					and _has_cell(cell):
 				result.append(cell)
 	result.sort()
 	return result

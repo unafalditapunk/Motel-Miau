@@ -11,6 +11,30 @@ extends Node2D
 
 ## Above entity depth range (±4096) so effects always draw on top.
 const FX_Z := 4090
+## Glyph sprite packs: time costs use the TurnCountdown digit art
+## (minus/plus "symbol"), damage/heal use the damage-number pack
+## (minus/plus "sign").
+const TIME_NUMBER_DIR := "res://Assets/UI/Sprites/time numbers/"
+const DAMAGE_NUMBER_DIR := "res://Assets/UI/Sprites/damage numbers/"
+const TIME_TINT := Color(1.0, 0.85, 0.4)
+## Chaining axis between glyphs — same iso step TurnCountdown uses,
+## so multi-digit costs staircase tens-up-left / ones-down-right.
+const TIME_GLYPH_STEP := Vector2(16, 8)
+const TIME_RISE := 46.0
+const TIME_DRIFT := 14.0
+const TIME_LIFE := 0.7
+const TIME_SHRINK := 0.8
+## Damage/heal glyph groups use their own sprite pack but pop in
+## bigger, rise shorter, and live half as long as the time-cost
+## feedback so the two never read as the same effect.
+const HIT_POP := 1.3
+const HIT_POP_SECONDS := 0.08
+const HIT_RISE := 28.0
+const HIT_LIFE := 0.5
+const HEAL_TINT := Color(0.5, 1.0, 0.6)
+## Target flinch: screen-space jolt away from the attacker.
+const FLINCH_DISTANCE := 4.0
+const FLINCH_SECONDS := 0.15
 ## Battle-intro drop: how far above the cell the sprite starts and
 ## how long the fall takes.
 const DROP_HEIGHT := 64.0
@@ -21,8 +45,15 @@ var _add_material: CanvasItemMaterial
 ## cancelled via cancel_drop() when the actor starts walking so the
 ## walk animation owns the position uncontested.
 var _drop_tweens := {}
+## Same for target-flinch tweens — a walk starting mid-flinch
+## would fight the return tween, so cancel_flinch() kills it.
+## Entries are {tween, origin}: the pre-flinch position, reused as
+## the anchor when a second flinch interrupts the first so stacked
+## hits can't drift the node's resting position.
+var _flinch_tweens := {}
 
 static var _tex_cache := {}
+static var _glyph_tex_cache := {}
 
 func _ready() -> void:
 	_add_material = CanvasItemMaterial.new()
@@ -69,15 +100,167 @@ func play_lunge(actor: Node2D, toward: Vector2, strength := 1.0) -> void:
 	tween.tween_property(actor, "position", origin, 0.14) \
 		.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN_OUT)
 
-## Rising "-N" combat text.
+## Rising "-N" combat text built from the damage-number digit
+## sprites — sign glyph + one sprite per digit, shadow+main,
+## chained along the iso step and centered on `pos`.
 func spawn_damage_number(pos: Vector2, amount: int, color: Color) -> void:
-	_spawn_float_text(pos + Vector2(0.0, -36.0), "-%d" % amount, color)
+	_spawn_hit_number(pos, "minus sign", amount, color,
+		"DamageNumber", DAMAGE_NUMBER_DIR)
 
 ## Rising "+N" for heals (Esperanza turns).
 func spawn_heal_number(pos: Vector2, amount: int) -> void:
-	_spawn_float_text(pos + Vector2(0.0, -36.0), "+%d" % amount,
-		Color(0.5, 1.0, 0.6))
+	_spawn_hit_number(pos, "plus sign", amount, HEAL_TINT,
+		"HealNumber", DAMAGE_NUMBER_DIR)
 	_spawn_sprite_pulse("soft", pos, Color(0.5, 1.0, 0.6, 0.7), 1.6, 0.5)
+
+## Shared builder for damage/heal glyph groups: sign + digits from
+## the damage-number sprite pack, pop-in scale settle, short rise,
+## quick fade. Distinct timing from play_time_cost keeps the
+## feedbacks readable apart.
+func _spawn_hit_number(pos: Vector2, sign_key: String, amount: int,
+		tint: Color, group_name: String, texture_dir: String) -> void:
+	var keys := _glyph_keys(sign_key, amount)
+	var group := _spawn_glyph_group(keys, pos, tint, group_name,
+		texture_dir)
+	group.scale = Vector2.ONE * HIT_POP
+	var tween := group.create_tween().set_parallel()
+	tween.tween_property(group, "scale", Vector2.ONE, HIT_POP_SECONDS)
+	tween.tween_property(group, "position:y",
+		group.position.y - HIT_RISE, HIT_LIFE) \
+		.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tween.tween_property(group, "modulate:a", 0.0, HIT_LIFE)
+	group.create_tween().tween_callback(group.queue_free) \
+		.set_delay(HIT_LIFE)
+
+## Floating "-N" (or "+N" for a negative/refund cost) above the
+## player's head, built from the time-number digit sprites. All
+## glyphs live under one Node2D so the rise/drift/fade tween moves
+## the group as a unit. Amber tint distinguishes spent time from
+## damage/heal numbers; FloatText stays for Z's and font text.
+func play_time_cost(cost: float, player_node: Node2D) -> void:
+	if player_node == null or not is_instance_valid(player_node):
+		return
+	var mag := int(round(absf(cost)))
+	if mag <= 0:
+		return
+	var sign_key := "plus symbol" if cost < 0.0 else "minus symbol"
+	var group := _spawn_glyph_group(_glyph_keys(sign_key, mag),
+		player_node.position + Vector2(0.0, -TurnCountdown.HEAD_LIFT),
+		TIME_TINT, "TimeCost")
+	var tween := group.create_tween().set_parallel()
+	tween.tween_property(group, "position",
+		group.position + Vector2(TIME_DRIFT, -TIME_RISE), TIME_LIFE) \
+		.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tween.tween_property(group, "scale",
+		Vector2.ONE * TIME_SHRINK, TIME_LIFE)
+	tween.tween_property(group, "modulate:a", 0.0, TIME_LIFE)
+	group.create_tween().tween_callback(group.queue_free) \
+		.set_delay(TIME_LIFE)
+
+## Sign + per-digit keys for a number sprite pack (sign key is
+## pack-specific: "minus symbol" for time, "minus sign" for damage).
+func _glyph_keys(sign_key: String, amount: int) -> Array[String]:
+	var keys: Array[String] = [sign_key]
+	var digits := str(amount)
+	for i in digits.length():
+		keys.append("number_" + digits[i])
+	return keys
+
+## Node2D holding one shadow+main sprite per key, glyphs chained
+## along TIME_GLYPH_STEP and the row centered horizontally on
+## `pos`. Caller owns the group's lifetime tween.
+func _spawn_glyph_group(keys: Array[String], pos: Vector2,
+		tint: Color, group_name: String,
+		texture_dir: String = TIME_NUMBER_DIR) -> Node2D:
+	var group := Node2D.new()
+	group.name = group_name
+	group.z_index = FX_Z
+	var span := TIME_GLYPH_STEP * (keys.size() - 1)
+	group.position = pos - span * 0.5
+	add_child(group)
+	for i in keys.size():
+		var texture := _glyph_texture(keys[i], texture_dir)
+		if texture != null:
+			_add_glyph(group, texture, TIME_GLYPH_STEP * i, tint)
+	return group
+
+## Cosmetic hit reaction: the target jolts FLINCH_DISTANCE px
+## directly away from `from_pos` (the attacker's canvas position)
+## and springs back. Caller must skip while a walk tween owns the
+## target's position — this writes `position` directly.
+func play_flinch(target: Node2D, from_pos: Vector2) -> void:
+	if target == null or not is_instance_valid(target):
+		return
+	var dir := target.position - from_pos
+	if dir.length() < 1.0:
+		return
+	# A flinch already in flight owns an offset position — kill it
+	# and re-anchor on ITS origin, not the displaced spot, or the
+	# return leg would bake the offset into the resting position.
+	var target_id := target.get_instance_id()
+	var prior: Variant = _flinch_tweens.get(target_id)
+	var origin := target.position
+	if prior is Dictionary:
+		var old_tween: Variant = (prior as Dictionary).get("tween")
+		if old_tween is Tween and (old_tween as Tween).is_valid():
+			(old_tween as Tween).kill()
+		origin = (prior as Dictionary).get("origin", origin)
+	var offset := dir.normalized() * FLINCH_DISTANCE
+	var tween := target.create_tween()
+	_flinch_tweens[target_id] = {"tween": tween, "origin": origin}
+	tween.finished.connect(func() -> void: _flinch_tweens.erase(target_id))
+	tween.tween_property(target, "position", origin + offset,
+		FLINCH_SECONDS * 0.4) \
+		.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tween.tween_property(target, "position", origin,
+		FLINCH_SECONDS * 0.6) \
+		.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+
+## Kills an in-flight flinch so a walk/path tween can own the
+## target's position. Called by CombatManager on combatant_moved.
+func cancel_flinch(target: Node2D) -> void:
+	if target == null or not is_instance_valid(target):
+		return
+	var target_id := target.get_instance_id()
+	var entry: Variant = _flinch_tweens.get(target_id)
+	if entry is Dictionary:
+		var tween: Variant = (entry as Dictionary).get("tween")
+		if tween is Tween and (tween as Tween).is_valid():
+			(tween as Tween).kill()
+	_flinch_tweens.erase(target_id)
+
+## One sign/digit glyph: dark shadow copy ~2px behind plus the
+## tinted main sprite, both NEAREST-filtered.
+func _add_glyph(parent: Node2D, texture: Texture2D, pos: Vector2,
+		tint: Color) -> void:
+	var slot := Node2D.new()
+	slot.position = pos
+	var shadow := Sprite2D.new()
+	shadow.texture = texture
+	shadow.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	shadow.modulate = Color(0, 0, 0, 0.6)
+	shadow.position = Vector2(2, 2)
+	slot.add_child(shadow)
+	var main := Sprite2D.new()
+	main.texture = texture
+	main.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	main.modulate = tint
+	slot.add_child(main)
+	parent.add_child(slot)
+
+static func _glyph_texture(key: String, directory: String) -> Texture2D:
+	var cache_key := directory + "|" + key
+	if _glyph_tex_cache.has(cache_key):
+		return _glyph_tex_cache[cache_key]
+	var path := directory + key + ".png"
+	var texture: Texture2D = null
+	# exists() guard: load() logs an engine error per missing file.
+	if ResourceLoader.exists(path):
+		texture = load(path) as Texture2D
+	else:
+		push_warning("CombatVfx: missing number sprite '%s'." % path)
+	_glyph_tex_cache[cache_key] = texture
+	return texture
 
 ## Soul-wisp poof where a defeated combatant stood.
 func play_death_wisp(pos: Vector2) -> void:
@@ -347,7 +530,8 @@ static func _make_shard() -> Image:
 				image.set_pixel(x, y, Color(1, 1, 1, a))
 	return image
 
-## Rising outlined combat text (damage numbers, heal, Z's).
+## Rising outlined font text (drowsiness Z's etc.) — damage and
+## heal numbers moved to the digit-sprite glyph groups.
 class FloatText:
 	extends Node2D
 	var caption := ""
