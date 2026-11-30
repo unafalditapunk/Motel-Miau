@@ -13,12 +13,26 @@ extends RefCounted
 ##                 CombatEnemy.ENEMY_ROOT; missing art falls back to
 ##                 CombatEnemy.FALLBACK_ROOT inside CombatEnemy)
 ##   hp           int        — Combatant HP when the fight starts
+##   attack_range int        — Chebyshev cells the attack reaches
+##                 (1 = melee adjacency, the classic profile)
+##   attack_damage int      — damage per hit (absent = the resolver's
+##                 flat ATTACK_DAMAGE)
+##   move_budget  int        — cells per turn (absent = 4)
+##   ai           StringName — &"hit_and_run" shoots then retreats to
+##                 the farthest reachable cell; &"support" heals the
+##                 most wounded living ally every heal_every turns
+##                 (heal_amount HP), then fights like a normal
+##                 attacker; absent = melee approach-and-hold
+##   heal_amount  int        — HP restored per support proc
+##   heal_every   int        — own turns between support procs
 ##
-## Attack damage stays the resolver's flat ATTACK_DAMAGE for every
-## enemy — per-type damage is not modeled yet.
+## Fields beyond hp/art/name are optional — legacy defs keep the
+## original melee behavior.
 
 const SLIME := &"slime"
 const CRAWLER := &"crawler"
+const GREEN_SLIME := &"baby_green_slime"
+const WHITE_SLIME := &"baby_white_slime"
 
 const ENEMIES := {
 	SLIME: {
@@ -30,6 +44,25 @@ const ENEMIES := {
 		"display_name": "Crawler",
 		"root": "res://Assets/Enemies/crawler",
 		"hp": 12,
+	},
+	GREEN_SLIME: {
+		"display_name": "Baby Green Slime",
+		"root": "res://Assets/Enemies/baby green slime",
+		"hp": 6,
+		"attack_range": 3,
+		"attack_damage": 1,
+		"move_budget": 3,
+		"ai": &"hit_and_run",
+	},
+	WHITE_SLIME: {
+		"display_name": "Baby White Slime",
+		"root": "res://Assets/Enemies/baby white slime",
+		"hp": 6,
+		"attack_range": 2,
+		"attack_damage": 1,
+		"ai": &"support",
+		"heal_amount": 2,
+		"heal_every": 2,
 	},
 }
 

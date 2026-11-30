@@ -65,8 +65,12 @@ func move(actor_id: StringName, dest: Vector2i) -> Dictionary:
 # Basic attack
 # ------------------------------------------------------------------
 
-## Basic attack: Chebyshev range 1, requires LOS, 2 damage.
-func attack(actor_id: StringName, target_id: StringName) -> Dictionary:
+## Basic attack: Chebyshev range, requires LOS. max_range/base_damage
+## default to the classic melee profile (exactly 1 cell, ATTACK_DAMAGE)
+## — enemies pass their EnemyCatalog values for ranged/heavier hits.
+func attack(actor_id: StringName, target_id: StringName,
+		max_range: int = ATTACK_RANGE,
+		base_damage: int = ATTACK_DAMAGE) -> Dictionary:
 	var actor := _combatant(actor_id)
 	if actor == null:
 		return _fail(&"unknown_combatant", &"attack", actor_id)
@@ -80,7 +84,8 @@ func attack(actor_id: StringName, target_id: StringName) -> Dictionary:
 		return _fail(&"target_defeated", &"attack", actor_id, target_id)
 	if target.team == actor.team:
 		return _fail(&"same_team", &"attack", actor_id, target_id)
-	if CombatGrid.get_distance(actor.cell, target.cell) != ATTACK_RANGE:
+	var dist := CombatGrid.get_distance(actor.cell, target.cell)
+	if dist < 1 or dist > max_range:
 		return _fail(&"out_of_range", &"attack", actor_id, target_id)
 	var grid := _session.combat_grid
 	if not grid.has_line_of_sight(actor.cell, actor.elevation, actor.height,
@@ -89,7 +94,7 @@ func attack(actor_id: StringName, target_id: StringName) -> Dictionary:
 	# A pending Drowsiness bonus is consumed by the executed attack.
 	var bonus := actor.skillset.consume_attack_bonus() \
 		if actor.skillset != null else 0
-	var damage := target.apply_damage(ATTACK_DAMAGE + bonus)
+	var damage := target.apply_damage(base_damage + bonus)
 	actor.act_used = true
 	_session.on_attack_resolved(actor, target, damage)
 	return _ok(&"attack", actor_id, target_id, {

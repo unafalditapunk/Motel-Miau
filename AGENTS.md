@@ -38,7 +38,7 @@ CombatSessionSmokeTest, CombatEncounterSmokeTest,
 MutantCursedSmokeTest, CombatHotbarSmokeTest, DebugChatSmokeTest,
 EnemyWanderSmokeTest, TileVariantSmokeTest, AmbientLightSmokeTest,
 CombatVfxSmokeTest, AdministrationSmokeTest,
-MultiEnemyCombatSmokeTest.
+MultiEnemyCombatSmokeTest, EnemyRosterSmokeTest.
 Each prints `<NAME>_SMOKE: OK`. Tests that touch the filesystem redirect
 `RoomSaveSystem.save_dir`/`FloorSaveSystem.save_root` to a
 `user://smoke_*` scratch dir so they never write to the real saves.
@@ -222,8 +222,10 @@ Turn-based combat lives in `Scripts/Combat/`:
   `offset` jitter rewritten every _process frame; `_hit_stop` dips
   `Engine.time_scale` to 0.05 for 90ms REAL time (ignore_time_scale
   timer) — both gated off under `--headless` for test determinism.
-- `/summon slime` (DebugChat → `CombatManager.summon_enemy_in_front`):
-  spawns a prototype enemy on the first standable cardinal cell
+- `/summon <enemy>` (DebugChat → `CombatManager.summon_enemy_in_front`):
+  spawns a catalog enemy (`slime`/`baby_blue_slime` alias, `crawler`,
+  `baby_green_slime`, `baby_white_slime`, `crawler`, …) on the first
+  standable cardinal cell
   starting at the player's `facing_direction` (then perpendiculars,
   then behind), faces it at the player, enables wandering. Multiple
   summons are allowed — every live enemy in the room joins the next
@@ -248,8 +250,20 @@ Turn-based combat lives in `Scripts/Combat/`:
   exists only on the Combatant — there is no death/respawn; defeat
   just ends the encounter ("prototype mercy").
 - Floor switches force-end any active encounter and despawn every
-  tracked enemy; enemies are NOT saved or respawned (per-floor boot
-  only).
+  enemy NODE, but the in-memory enemy roster
+  (`CombatManager._enemy_roster`: floor_id → room_coordinates →
+  {seeded counts, living records of instance_id/enemy_id/local
+  cell/elevation/facing}) preserves them — `_on_floor_switched`
+  rebuilds the NEW floor's set via `_restore_roster` against the
+  rematerialized rooms (cells re-validated, never silently
+  relocated; invalid records warn+skip). Death removes the record
+  (`_on_attack_resolved` → `_roster_remove`), so defeated enemies
+  stay dead; teardown/floor-switch despawns keep records for living
+  foes. `_prune_enemies` drops foes whose room was deleted (record
+  included) while queued-for-deletion foes keep theirs; `_prune_roster`
+  (per-frame via `_update_enemy_spawns`) drops buckets for deleted/
+  recreated floors and, on the active floor, deleted rooms. Phase 1
+  is in-memory only — nothing hits disk.
 - Enemy room-visual sync: `_update_enemy_room_visuals` in
   CombatManager._process loops `enemies` and sets `foe.visible` from
   `room_world.visuals.is_room_revealed(foe.room)` AND applies
@@ -858,18 +872,54 @@ bullets below.
   `FloorManager.set_room_hostile`) and an "Enemies…" button; R opens
   the enemy catalogue panel for the room under the cursor. The
   catalogue edits `FloorRoomSpec.enemy_spawns`
-  (`[{"enemy": <EnemyCatalog id>, "count": <max CONCURRENT alive>}]`
-  via `FloorManager.set_room_enemy_spawns`) — counts are caps, not
-  totals. `EnemyCatalog` (Scripts/Combat) defines spawnable types
-  (slime, crawler: display name, art root, HP; attack damage stays
-  the resolver's flat ATTACK_DAMAGE). `CombatEnemy.enemy_id`/
+  (`[{"enemy": <EnemyCatalog id>, "count": <INITIAL population>}]`
+  via `FloorManager.set_room_enemy_spawns`) — count is the total-ever
+  spawn budget per entry, consumed via the roster's `seeded` counts:
+  a room seeds once and kills permanently reduce the living set
+  (no refills, restores never retrigger the director). `EnemyCatalog` (Scripts/Combat) defines spawnable types
+  (slime, crawler, baby green slime, baby white slime: display name,
+  art root, HP, plus optional `attack_range`/`attack_damage`/
+  `move_budget`/`ai`/`heal_amount`/`heal_every` combat fields —
+  absent fields keep the melee defaults). The baby green slime
+  (`GREEN_SLIME`) is a ranged hit-and-run foe (range 3, 1 dmg, 3-cell
+  budget, `ai: hit_and_run` — `_hit_and_run_turn` closes to the
+  FARTHEST reachable cell inside attack range, attacks, then
+  retreats to the farthest reachable cell; both BFS runs use the
+  REMAINING move allowance). The baby white slime (`WHITE_SLIME`) is
+  a support foe (`ai: support`, range 2, 1 dmg): every `heal_every`
+  (2) own turns `_support_turn` heals the most wounded living ally
+  for `heal_amount` (2) via `_support_heal` (+ green heal number),
+  then approaches to the farthest in-range cell and attacks. Cadence
+  reads `Combatant.turns_taken`, incremented in
+  `CombatSession._advance_turn` each time a turn begins. `resolver.
+  attack` takes optional `max_range`/`base_damage` params (defaults =
+  the classic range-1/2-damage profile). `CombatEnemy.enemy_id`/
   `max_hp`/`display_name` carry the catalog def into combat.
   `CombatManager._update_enemy_spawns` runs a spawn director: every
-  `SPAWN_INTERVAL` (20s) each configured room's under-filled entries
-  get ONE enemy at a random standable cell (`_pick_spawn_cell`,
-  ≥3 cells from a player inside the room), capped per type, paused
-  during encounters, single-player only; spawned foes wander like
-  the prototype. `FloorRoomSpec.hostile` + live foes + player inside
+  `SPAWN_INTERVAL` (20s) each configured room's not-yet-seeded
+  entries get ONE enemy at a random standable cell (`_pick_spawn_cell`,
+  ≥3 cells from a player inside the room), paused during encounters,
+  single-player only; spawned foes wander like the prototype. Waves are STAGGERED: `_spawn_wave` only queues
+  `{room, enemy_id, cap}` entries into `_pending_spawns` and
+  `_update_enemy_spawns` drains at most ONE per frame
+  (`_spawn_next_director_enemy` re-validates room + cap at pop
+time), so a multi-type wave never stacks every spawn's cost on one
+  frame; the queue clears on floor switch and during encounters.
+  Perf caches: `CombatEnemy.warm_art_cache()` (called from
+  WorldBootstrap on single-player boots) pre-builds every catalog
+  pack's SpriteFrames into the static `_art_cache` (~250ms once at
+  load) so first spawns don't decode PNGs mid-game; `_room_grids`
+  caches one CombatGrid per room shared by wander/spawn/summon cell
+  picks; `_occupied_cells_for(room)` builds a world-cell set once
+  per pick instead of scanning `enemies` per candidate cell;
+  `_room_foes_cache` buckets `_enemies_in_room` per room (rebuilt on
+  `_mark_enemies_dirty` — bumped by spawn/prune/teardown/floor
+  switch/enemy moves); `_nearest_enemy_in_room` is memoized on
+  (layout version, player room, player cell) and `_can_interact`
+  range-checks BEFORE the modal/MP group lookups; the hover
+  `foe_sig` rebuilds only when `_layout_version` moves (enemy
+  moves/defeats); `set_room_deemphasis`/`foe.visible` early-out when
+  unchanged. `FloorRoomSpec.hostile` + live foes + player inside
   = auto encounter: `_update_hostile_trigger` re-checks the player's
   room every frame (entry transitions flip `player.room` before the
   slide ends, and mid-visit spawns must aggro too) through

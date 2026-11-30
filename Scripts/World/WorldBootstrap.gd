@@ -303,6 +303,10 @@ func _build_combat_manager() -> void:
 	combat_manager.bind_player(player)
 	combat_manager.character_progression = _character_progression
 	if _net_args.is_empty():
+		# Decode every enemy art pack up front so the first spawn of
+		# each type doesn't hitch mid-gameplay (the per-root
+		# SpriteFrames cache is shared by all later spawns).
+		CombatEnemy.warm_art_cache()
 		combat_manager.spawn_prototype_enemy()
 
 ## Multiplayer prototype: only instantiated when launch args ask for

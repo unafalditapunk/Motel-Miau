@@ -61,6 +61,7 @@ TESTS=(
     CombatVfxSmokeTest
     AdministrationSmokeTest
     MultiEnemyCombatSmokeTest
+    EnemyRosterSmokeTest
 )
 
 if [ -n "$FILTER" ]; then

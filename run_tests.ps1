@@ -62,7 +62,8 @@ $Tests = @(
     "AmbientLightSmokeTest",
     "CombatVfxSmokeTest",
     "AdministrationSmokeTest",
-    "MultiEnemyCombatSmokeTest"
+    "MultiEnemyCombatSmokeTest",
+    "EnemyRosterSmokeTest"
 )
 
 if ($Filter -ne "") {

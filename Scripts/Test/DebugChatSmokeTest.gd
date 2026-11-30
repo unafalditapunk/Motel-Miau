@@ -77,6 +77,7 @@ func _run_checks() -> void:
 	_test_setlevel()
 	_test_errors()
 	_test_persistence()
+	_test_tab_completion()
 
 func _test_toggle() -> void:
 	_expect(not _chat.chat_open, "chat should start closed")
@@ -136,6 +137,40 @@ func _test_errors() -> void:
 	_chat.open()
 	_chat._on_text_submitted("/setlevel 99")
 	_expect(_progression.level == 5, "level should clamp to max 5")
+
+func _test_tab_completion() -> void:
+	_chat.open()
+	# Command completion: "/" offers all commands, cycling wraps.
+	_chat._line.text = "/"
+	_chat._tab_complete(1)
+	_expect(_chat._line.text == "/help ",
+		"tab on '/' should complete first command, got '%s'"
+		% _chat._line.text)
+	_chat._line.text = "/s"
+	_chat._tab_complete(1)
+	_expect(_chat._line.text == "/setlevel ",
+		"'/s' should prefer /setlevel, got '%s'" % _chat._line.text)
+	# Argument completion: /summon cycles enemy names.
+	_chat._line.text = "/summon "
+	_chat._tab_complete(1)
+	_expect(_chat._line.text == "/summon slime",
+		"summon should complete first enemy, got '%s'"
+		% _chat._line.text)
+	_chat._tab_complete(1)
+	_expect(_chat._line.text == "/summon baby_blue_slime",
+		"second tab should cycle to next enemy, got '%s'"
+		% _chat._line.text)
+	# /setlevel completes levels.
+	_chat._line.text = "/setlevel "
+	_chat._tab_complete(1)
+	_expect(_chat._line.text == "/setlevel 1",
+		"setlevel should complete '1', got '%s'" % _chat._line.text)
+	# Prefix filtering: "/su" -> /summon.
+	_chat._line.text = "/su"
+	_chat._tab_complete(1)
+	_expect(_chat._line.text == "/summon ",
+		"'/su' should complete /summon, got '%s'" % _chat._line.text)
+	_chat.close()
 
 func _test_persistence() -> void:
 	# set_level flushed through _changed(); a fresh node must read

@@ -26,22 +26,42 @@ var chat_open := false:
 			_root.visible = value
 		if value:
 			_history.text = ""
-			_input.text = ""
-			_input.grab_focus()
+			_line.text = ""
+			_line.grab_focus()
 		else:
-			_input.release_focus()
+			_line.release_focus()
 		chat_toggled.emit(value)
 
 var _root: Control
 var _history: Label
-var _input: LineEdit
+var _line: LineEdit
 var _controller: BlockPlacementController
+## Tab-completion session: matches for the token being completed,
+## the head (everything through the last space) they belong to,
+## the current cycle index, and the last text WE applied — a
+## differing input text means the user edited and restarts it.
+var _tab_matches: Array[String] = []
+var _tab_head := ""
+var _tab_index := 0
+var _tab_last := ""
 
 func _ready() -> void:
 	layer = LAYER_INDEX
 	add_to_group(&"debug_chats")
 	_build_ui()
 	_root.visible = chat_open
+
+## Tab is intercepted in _input (before the LineEdit/viewport can
+## spend it on focus navigation) — Minecraft-style completion.
+func _input(event: InputEvent) -> void:
+	if not chat_open or not (event is InputEventKey):
+		return
+	var key_event := event as InputEventKey
+	if not key_event.pressed or key_event.echo \
+			or key_event.keycode != KEY_TAB:
+		return
+	_tab_complete(-1 if key_event.shift_pressed else 1)
+	get_viewport().set_input_as_handled()
 
 func _unhandled_input(event: InputEvent) -> void:
 	if not (event is InputEventKey):
@@ -111,7 +131,7 @@ func _run_command(text: String) -> String:
 	var command := parts[0].to_lower()
 	match command:
 		"/help":
-			return "Commands: /setlevel <1-5>, /summon slime, /help"
+			return "Commands: /setlevel <1-5>, /summon <enemy>, /help"
 		"/setlevel":
 			return _cmd_setlevel(parts)
 		"/summon":
@@ -130,13 +150,110 @@ func _cmd_setlevel(parts: Array) -> String:
 	return "Mutant Cursed level set to %d." % progression.level
 
 func _cmd_summon(parts: Array) -> String:
-	var what: String = parts[1].to_lower() if parts.size() > 1 else ""
-	if what != "slime":
-		return "!Usage: /summon slime"
+	var what: String = parts[1].to_lower() if parts.size() > 1 else "slime"
+	var enemy_id := _summon_enemy_id(what)
+	if enemy_id == &"":
+		return "!Usage: /summon %s" % _summon_usage()
 	var manager := get_tree().get_first_node_in_group(&"combat_managers") as CombatManager
 	if manager == null:
 		return "!No combat manager found."
-	return manager.summon_enemy_in_front()
+	return manager.summon_enemy_in_front(enemy_id)
+
+## Chat name -> EnemyCatalog id. Catalog ids pass through directly;
+## "slime" and "baby_blue_slime" are aliases for the blue slime.
+static func _summon_enemy_id(what: String) -> StringName:
+	if what == "baby_blue_slime":
+		return EnemyCatalog.SLIME
+	var id := StringName(what)
+	return id if EnemyCatalog.has(id) else &""
+
+static func _summon_usage() -> String:
+	return "|".join(_summon_names())
+
+## Chat names for /summon completion and usage: "slime" and
+## "baby_blue_slime" alias the blue slime, then every EnemyCatalog id.
+static func _summon_names() -> Array[String]:
+	var names: Array[String] = ["slime", "baby_blue_slime"]
+	for id in EnemyCatalog.ids():
+		var key := String(id)
+		if key != "slime" and not names.has(key):
+			names.append(key)
+	return names
+
+# ------------------------------------------------------------------
+# Tab completion (Minecraft-style)
+# ------------------------------------------------------------------
+
+## direction +1 cycles forward, -1 (Shift+Tab) backward. A fresh
+## token starts a new session; repeated Tabs on our own output
+## cycle the matches. Command completions append a trailing space
+## and end the session so the next Tab offers that command's args.
+func _tab_complete(direction: int) -> void:
+	var text := _line.text
+	var fresh := _tab_matches.is_empty() or text != _tab_last
+	if fresh:
+		_start_tab_session(text)
+	if _tab_matches.is_empty():
+		return
+	# A fresh session lands on the first match — only REPEATED Tabs
+	# on our own output cycle forward/backward.
+	if fresh:
+		_tab_index = 0
+	else:
+		_tab_index = wrapi(_tab_index + direction, 0, _tab_matches.size())
+	_apply_tab_match()
+
+func _start_tab_session(text: String) -> void:
+	_tab_matches.clear()
+	_tab_index = 0
+	_tab_last = ""
+	var space := text.rfind(" ")
+	var head := text.substr(0, space + 1) if space >= 0 else ""
+	var token := text.substr(space + 1)
+	_tab_matches = _completions(head, token)
+	_tab_head = head
+
+## Candidates for the token after `head`. head == "" completes the
+## command itself; otherwise only single-argument commands offer
+## completions ("/summon " -> enemy names, "/setlevel " -> levels).
+func _completions(head: String, token: String) -> Array[String]:
+	var out: Array[String] = []
+	var lt := token.to_lower()
+	if head == "":
+		for cmd in ["/help", "/setlevel", "/summon"]:
+			if cmd.begins_with(lt):
+				out.append(cmd)
+		return out
+	# Only the first argument completes — deeper tokens get nothing.
+	if head.split(" ", false).size() != 1:
+		return out
+	var options: Array[String] = []
+	match head.split(" ", false)[0].to_lower():
+		"/summon":
+			options = _summon_names()
+		"/setlevel":
+			var max_level := int(AbilityCatalog.discipline_info(
+				AbilityCatalog.MUTANT_CURSED).get("max_level", 5))
+			for i in range(1, max_level + 1):
+				options.append(str(i))
+	for opt in options:
+		if opt.to_lower().begins_with(lt):
+			out.append(opt)
+	return out
+
+func _apply_tab_match() -> void:
+	if _tab_matches.is_empty():
+		return
+	var pick := _tab_matches[_tab_index]
+	# Command names (head == "") get a trailing space and close the
+	# session — the next Tab starts fresh on the command's arguments.
+	if _tab_head == "":
+		_line.text = pick + " "
+		_tab_last = ""
+	else:
+		_tab_last = _tab_head + pick
+		_line.text = _tab_last
+	_line.caret_column = _line.text.length()
 
 # ------------------------------------------------------------------
 # UI (code-built, matching the other panels)
@@ -165,17 +282,17 @@ func _build_ui() -> void:
 	_history.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(_history)
 
-	_input = LineEdit.new()
-	_input.custom_minimum_size = Vector2(INPUT_WIDTH, 16.0)
-	_input.placeholder_text = "Enter command..."
-	_input.add_theme_color_override(&"font_color", PixelUi.TEXT_COLOR)
-	_input.add_theme_color_override(&"font_placeholder_color", PixelUi.TEXT_DIM)
-	_input.add_theme_stylebox_override(&"normal",
+	_line = LineEdit.new()
+	_line.custom_minimum_size = Vector2(INPUT_WIDTH, 16.0)
+	_line.placeholder_text = "Enter command..."
+	_line.add_theme_color_override(&"font_color", PixelUi.TEXT_COLOR)
+	_line.add_theme_color_override(&"font_placeholder_color", PixelUi.TEXT_DIM)
+	_line.add_theme_stylebox_override(&"normal",
 		PixelUi.make_panel_stylebox(Color(0.07, 0.07, 0.11, 0.9),
 			Color(0.4, 0.38, 0.5, 0.9)))
-	_input.add_theme_stylebox_override(&"focus",
+	_line.add_theme_stylebox_override(&"focus",
 		PixelUi.make_panel_stylebox(Color(0.09, 0.08, 0.15, 0.95),
 			Color(0.85, 0.72, 0.45, 0.9)))
-	PixelUi.nearest(_input)
-	_input.text_submitted.connect(_on_text_submitted)
-	box.add_child(_input)
+	PixelUi.nearest(_line)
+	_line.text_submitted.connect(_on_text_submitted)
+	box.add_child(_line)

@@ -104,6 +104,12 @@ var display_name := "Slime"
 var death_pending := false
 
 var facing := Vector2i(0, 1)
+## Stable per-spawn identity assigned by CombatManager (preserved in
+## the enemy roster across floor switches). 0 = never rostered.
+var instance_id := 0
+## Room grid coordinates cached at spawn — Room instance ids change
+## on every floor materialization, so the roster keys rooms by this.
+var room_coordinates := Vector2i.ZERO
 
 var _visual: AnimatedSprite2D
 var _root := ""
@@ -126,24 +132,9 @@ var room_deemphasis_material: Material = null
 
 func _ready() -> void:
 	_root = _resolve_root()
-	var cached: Variant = _art_cache.get(_root)
-	if cached is Dictionary:
-		# Reuse the pack's built art — SpriteFrames is shareable
-		# across AnimatedSprite2D instances.
-		_rotation_textures = (cached as Dictionary)["rotations"]
-		_anim_y_offsets = (cached as Dictionary)["y_offsets"]
-	else:
-		# First enemy of this pack: build once, then cache. _build_
-		# frames fills _rotation_textures/_anim_y_offsets as side
-		# effects; duplicate so later enemies can't mutate the cache.
-		var frames := _build_frames()
-		_art_cache[_root] = {
-			"frames": frames,
-			"rotations": _rotation_textures.duplicate(),
-			"y_offsets": _anim_y_offsets.duplicate(),
-		}
-		_rotation_textures = _art_cache[_root]["rotations"]
-		_anim_y_offsets = _art_cache[_root]["y_offsets"]
+	_ensure_art_cached()
+	_rotation_textures = _art_cache[_root]["rotations"]
+	_anim_y_offsets = _art_cache[_root]["y_offsets"]
 	_visual = AnimatedSprite2D.new()
 	_visual.name = "Visual"
 	_visual.texture_filter = CanvasItem.TEXTURE_FILTER_PARENT_NODE
@@ -155,6 +146,39 @@ func _ready() -> void:
 	_update_visual_metrics()
 	_play_idle()
 	_update_visual()
+
+## Builds this instance's SpriteFrames into the static cache when
+## the resolved root isn't cached yet. _build_frames fills
+## _rotation_textures/_anim_y_offsets as side effects; the cache
+## stores duplicates so later enemies can't mutate it. SpriteFrames
+## and its textures are shareable across AnimatedSprite2D instances.
+func _ensure_art_cached() -> void:
+	if _art_cache.get(_root) is Dictionary:
+		return
+	var frames := _build_frames()
+	_art_cache[_root] = {
+		"frames": frames,
+		"rotations": _rotation_textures.duplicate(),
+		"y_offsets": _anim_y_offsets.duplicate(),
+	}
+
+## Pre-builds the art cache for every catalog pack (plus the legacy
+## &"" default root) so the first spawn of each enemy type doesn't
+## decode ~80 PNGs and pixel-scan offsets mid-gameplay. Called once
+## during world boot; safe to repeat — cached roots return
+## immediately. Each probe is a throwaway node that never enters
+## the tree; the shared SpriteFrames live on in _art_cache.
+static func warm_art_cache() -> void:
+	for catalog_id in EnemyCatalog.ids():
+		_warm_enemy(catalog_id)
+	_warm_enemy(&"")
+
+static func _warm_enemy(catalog_id: StringName) -> void:
+	var probe := CombatEnemy.new()
+	probe.enemy_id = catalog_id
+	probe._root = probe._resolve_root()
+	probe._ensure_art_cached()
+	probe.free()
 
 func _resolve_root() -> String:
 	# exists() guard: load() logs an engine error per missing file.
@@ -516,6 +540,12 @@ func _process(_delta: float) -> void:
 ## CombatManager passes the SAME ShaderMaterial instance the room
 ## uses, so emphasis tweens animate the enemy in lockstep for free.
 func set_room_deemphasis(mat: Material) -> void:
+	# The manager calls this every frame per enemy — skip the
+	# CanvasItem material assignment when nothing changed (the
+	# room's shared ShaderMaterial instance is stable between
+	# emphasis tweens).
+	if room_deemphasis_material == mat:
+		return
 	room_deemphasis_material = mat
 	if _visual != null:
 		_visual.material = mat

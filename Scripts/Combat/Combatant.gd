@@ -23,6 +23,9 @@ var max_hp := 0
 var hp := 0
 var act_used := false
 var move_used := false
+## Own turns begun so far this encounter — support AI cadences
+## (e.g. heal every N turns) read this; never reset mid-fight.
+var turns_taken := 0
 ## Movement cells spent THIS turn, cumulative across every move
 ## command. move_budget is the per-turn cap; the resolver rejects
 ## paths that would push move_cells_used past it.

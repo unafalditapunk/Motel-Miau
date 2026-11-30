@@ -164,6 +164,7 @@ func _advance_turn() -> void:
 	var current := current_combatant()
 	if current != null:
 		current.reset_turn()
+		current.turns_taken += 1
 	if departing != null and departing.skillset != null:
 		departing.skillset.on_turn_completed(departing)
 	turn_changed.emit(current, round_number)

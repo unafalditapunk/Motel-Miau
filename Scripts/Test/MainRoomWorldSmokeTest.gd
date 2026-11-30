@@ -8,6 +8,12 @@ var _camera: WorldCamera
 var _frames := 0
 var _phase := 0
 var _failures: Array[String] = []
+## Ring-room placement captured by _test_transition so the enemy
+## deemphasis check can restore the same neighbor setup after the
+## floor reload inside _test_room_saves re-spawns the player.
+var _ring_room_id := Vector2i.ZERO
+var _ring_local_cell := Vector2i.ZERO
+var _ring_room_seen := false
 
 func _initialize() -> void:
 	RoomSaveSystem.save_dir = "user://smoke_saves/main_room_world"
@@ -136,6 +142,15 @@ func _run_checks() -> void:
 		_expect(not _world.block_layer.blocks.is_empty(), "World room has no blocks after load")
 	_test_transition()
 	_test_room_saves()
+	# The floor reload inside _test_room_saves re-materialized every
+	# room AND respawned the player at the entry spawn — with the
+	# enemy roster the slime now survives the reload inside room
+	# (0,0), which is primary again (no deemphasis). Put the player
+	# back in the ring room so the center room is a deemphasized
+	# neighbor once more; the per-frame room-visual sync then
+	# applies its shader to the foe.
+	if _ring_room_seen:
+		_place_player(_ring_room_id, _ring_local_cell)
 
 func _place_player(room_coordinates: Vector2i, local_cell: Vector2i) -> void:
 	var room := _room_world.get_room(room_coordinates)
@@ -168,6 +183,9 @@ func _test_transition() -> void:
 	# ring rooms: y 0..3 -> (5,0), 4..7 -> (5,1), 8..11 -> (5,2).
 	var expected_room := Vector2i(5, edge_cell.y >> 2)
 	var expected_local := Vector2i(0, edge_cell.y & 3)
+	_ring_room_id = expected_room
+	_ring_local_cell = expected_local
+	_ring_room_seen = true
 	_expect(_player.room != null and _player.room.room_coordinates == expected_room, "transition right did not reach room %s, now %s" % [expected_room, _player.room.room_coordinates if _player.room != null else "<none>"])
 	_expect(_player.grid_position == expected_local, "transition right landed on %s, expected %s" % [_player.grid_position, expected_local])
 	_expect(_room_world.primary_room_coordinates == expected_room, "primary room is %s after transition" % _room_world.primary_room_coordinates)

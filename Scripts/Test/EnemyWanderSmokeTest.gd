@@ -104,6 +104,8 @@ func _process(_delta: float) -> bool:
 
 func _run_phase0() -> void:
 	_test_fixture_spawn_does_not_wander()
+	_test_art_cache_shared_frames()
+	_test_nearest_enemy_cache()
 	_test_prototype_spawn_enables_wander()
 	_test_wander_moves_enemy()
 
@@ -161,6 +163,69 @@ func _test_prototype_spawn_enables_wander() -> void:
 		_expect(idle == 8, "idle_south-west should have 8 frames, got %d" % idle)
 		_expect(enemy._visual.sprite_frames.get_animation_loop(&"idle_south-west"),
 			"idle clip should loop")
+
+# ------------------------------------------------------------------
+# Art cache + nearest-foe memo (spawn/scan optimizations)
+# ------------------------------------------------------------------
+
+func _test_art_cache_shared_frames() -> void:
+	# warm_art_cache pre-builds every catalog pack; repeat calls are
+	# no-ops (cached roots return early).
+	CombatEnemy.warm_art_cache()
+	var warmed := CombatEnemy._art_cache.size()
+	CombatEnemy.warm_art_cache()
+	_expect(CombatEnemy._art_cache.size() == warmed,
+		"warm_art_cache should be idempotent, size %d -> %d"
+		% [warmed, CombatEnemy._art_cache.size()])
+	_expect(warmed > 0, "warm_art_cache should populate _art_cache")
+	# Two foes of the same pack share ONE SpriteFrames resource —
+	# proof the per-root cache (not per-enemy builds) is in use.
+	var a := _manager.spawn_enemy_at(_room, Vector2i(0, 0),
+		EnemyCatalog.GREEN_SLIME)
+	var b := _manager.spawn_enemy_at(_room, Vector2i(1, 0),
+		EnemyCatalog.GREEN_SLIME)
+	_expect(a != null and b != null, "green slime pair should spawn")
+	if a != null and b != null and a._visual != null and b._visual != null:
+		_expect(a._visual.sprite_frames == b._visual.sprite_frames,
+			"same-pack enemies should share SpriteFrames")
+	for foe in [a, b]:
+		if foe != null and is_instance_valid(foe):
+			foe.queue_free()
+			_manager.enemies.erase(foe)
+	_manager._mark_enemies_dirty()
+	_manager._refresh_enemy_ref()
+
+func _test_nearest_enemy_cache() -> void:
+	# Wander is still disabled this phase, so foe cells stay put.
+	var near := _manager.spawn_enemy_at(_room, Vector2i(3, 4),
+		EnemyCatalog.SLIME)
+	var far := _manager.spawn_enemy_at(_room, Vector2i(6, 6),
+		EnemyCatalog.SLIME)
+	if near == null or far == null:
+		_expect(false, "nearest-cache fixture spawns failed")
+		return
+	# Player at local (2,4): near is Chebyshev 1, far is 4.
+	_expect(_manager._nearest_enemy_in_room() == near,
+		"nearest should be the close slime")
+	# Repeat call hits the memo — same instance, still correct.
+	_expect(_manager._nearest_enemy_in_room() == near,
+		"cached nearest should return the same foe")
+	# Simulate the far foe hopping next to the player: move its
+	# logical cell and bump the layout version like _wander_step does.
+	far.world_cell = _w(Vector2i(3, 5))
+	_manager._enemy_layout_version += 1
+	# (3,5) is Chebyshev 2 from (2,4); near at (3,4) is still 1 —
+	# move near away instead so far becomes strictly nearest.
+	near.world_cell = _w(Vector2i(7, 7))
+	_manager._enemy_layout_version += 1
+	_expect(_manager._nearest_enemy_in_room() == far,
+		"cache must invalidate when foe cells change")
+	for foe in [near, far]:
+		if is_instance_valid(foe):
+			foe.queue_free()
+			_manager.enemies.erase(foe)
+	_manager._mark_enemies_dirty()
+	_manager._refresh_enemy_ref()
 
 # ------------------------------------------------------------------
 # Wander movement
@@ -281,3 +346,20 @@ func _test_summon_command() -> void:
 	if second != null:
 		_expect(second.world_cell != enemy.world_cell,
 			"second slime must not stack on the first")
+	# Catalog summons: baby_blue_slime aliases the blue slime, the
+	# green id spawns its own def (ranged hit-and-run stats).
+	_chat._on_text_submitted("/summon baby_blue_slime")
+	_expect(_chat._history.text.contains("summoned"),
+		"baby_blue_slime alias should summon, got '%s'"
+		% _chat._history.text)
+	_chat._on_text_submitted("/summon baby_green_slime")
+	_expect(_chat._history.text.contains("summoned"),
+		"baby_green_slime should summon, got '%s'"
+		% _chat._history.text)
+	var green: CombatEnemy = null
+	for foe in _manager.enemies:
+		if is_instance_valid(foe) and foe.enemy_id == EnemyCatalog.GREEN_SLIME:
+			green = foe
+	_expect(green != null and green.display_name == "Baby Green Slime"
+		and green.max_hp == 6,
+		"green slime summon should carry catalog fields")

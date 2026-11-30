@@ -147,11 +147,52 @@ var _skill_preview_tile: Texture2D
 ## spawn_prototype_enemy (the real game path) so test fixtures that
 ## call spawn_enemy_at directly never move on their own.
 var wander_enabled := false
-## Per-room CombatGrid cache for wander pathing (enemies can live
-## in different rooms now). Keyed by Room instance id.
-var _wander_grids := {}
+## Per-room CombatGrid cache shared by wander pathing, spawn-cell
+## picks, and spawn validation (all read-only queries over the same
+## BlockLayer+Room). Keyed by Room instance id; cleared on floor
+## switch.
+var _room_grids := {}
 ## Shared hop timer: when it expires ONE eligible enemy takes a step.
 var _wander_cooldown := 0.0
+## Director spawns queued by _spawn_wave, drained ONE per frame by
+## _update_enemy_spawns so a multi-room/multi-entry wave doesn't
+## stack every spawn's cost (cell scan, first-use work) into the
+## trigger frame. Entries are {room, enemy_id, cap} — room validity
+## and the configured cap are re-checked when the entry pops.
+var _pending_spawns: Array = []
+## Room instance id -> Array[CombatEnemy] bucket cache backing
+## _enemies_in_room. Rebuilt only when _room_foes_dirty flips (spawn,
+## prune, teardown, floor switch); death_pending is still filtered
+## per call so mid-animation deaths need no invalidation.
+var _room_foes_cache := {}
+var _room_foes_dirty := true
+## Bumped whenever a live enemy's logical cell, membership, or
+## death state can change (spawn, prune, wander-hop commit, combat
+## move/defeat, teardown, floor switch). Keys the _nearest_foe
+## cache so the per-frame prompt scan is a few int compares.
+var _enemy_layout_version := 0
+var _nearest_foe: CombatEnemy = null
+var _nearest_foe_version := -1
+var _nearest_foe_room_id := 0
+var _nearest_foe_cell := Vector2i.ZERO
+## Bumped on enemy-team combatant moves/defeats; keys the cached
+## foe_sig string inside _update_move_hover_at so the per-frame
+## hover signature doesn't rebuild it while nothing moved.
+var _layout_version := 0
+var _foe_sig := ""
+var _foe_sig_version := -1
+## Live-enemy roster — in-memory persistence across floor switches.
+## floor_id -> {"floor_ref": Floor, "rooms": {room_coords -> {
+##   "seeded": {enemy_id: int},   # initial-population spawns consumed
+##   "enemies": [record]          # living foes only
+## }}} where record = {instance_id, enemy_id, local, elevation,
+## facing}. "seeded" makes a spec's enemy_spawns count an INITIAL
+## population: kills permanently shrink the living set and the
+## director never refills; an emptied "enemies" array with seeded
+## counts means "fully cleared", not "unseeded". The &"" key covers
+## fixtures with no FloorManager. No disk persistence — Phase 1 only.
+var _enemy_roster := {}
+var _next_enemy_instance_id := 1
 
 func _ready() -> void:
 	add_to_group(&"combat_managers")
@@ -309,38 +350,94 @@ func _update_prompt() -> void:
 ## within the same frame, so the flag check matters.
 func _prune_enemies() -> void:
 	var kept: Array[CombatEnemy] = []
+	var dropped := false
 	for foe in enemies:
-		if foe != null and is_instance_valid(foe) \
-				and not foe.is_queued_for_deletion():
-			kept.append(foe)
-	if kept.size() != enemies.size():
+		if foe == null or not is_instance_valid(foe) \
+				or foe.is_queued_for_deletion():
+			dropped = true
+			continue
+		if foe.room == null or not is_instance_valid(foe.room) \
+				or foe.room.is_queued_for_deletion():
+			# The room was deleted under the foe (admin remove_room,
+			# floor materialization) — the enemy despawns WITH its
+			# room, so its roster record goes too. Queued-for-deletion
+			# foes (floor switch, teardown) keep their records: they
+			# are still living enemies awaiting roster restore.
+			_roster_remove(foe)
+			dropped = true
+			continue
+		kept.append(foe)
+	if dropped:
 		enemies = kept
+		_mark_enemies_dirty()
 		_refresh_enemy_ref()
 
+## Any change to the live enemy set or a foe's logical state bumps
+## both layout caches: the room buckets behind _enemies_in_room and
+## the _nearest_foe memo used by the per-frame interact prompt.
+func _mark_enemies_dirty() -> void:
+	_room_foes_dirty = true
+	_enemy_layout_version += 1
+
 ## Live (not death-animating) enemy nodes sharing the player's room,
-## in spawn order (stable foe ids: enemy, enemy_2, ...).
+## in spawn order (stable foe ids: enemy, enemy_2, ...). Served from
+## the per-room bucket cache — rebuilt only after _mark_enemies_dirty
+## — with the same validity/death_pending filters applied per call.
 func _enemies_in_room(room: Room) -> Array[CombatEnemy]:
 	_prune_enemies()
+	if room == null:
+		return []
+	if _room_foes_dirty:
+		_room_foes_cache.clear()
+		for foe in enemies:
+			if foe == null or not is_instance_valid(foe) \
+					or foe.is_queued_for_deletion() or foe.room == null:
+				continue
+			var key := foe.room.get_instance_id()
+			if not _room_foes_cache.has(key):
+				_room_foes_cache[key] = []
+			(_room_foes_cache[key] as Array).append(foe)
+		_room_foes_dirty = false
+	var bucket: Array = _room_foes_cache.get(room.get_instance_id(), [])
 	var result: Array[CombatEnemy] = []
-	for foe in enemies:
-		if foe == null or not is_instance_valid(foe) or foe.death_pending:
+	for foe in bucket:
+		if foe == null or not is_instance_valid(foe) or foe.death_pending \
+				or foe.is_queued_for_deletion():
 			continue
-		if foe.room == room:
-			result.append(foe)
+		result.append(foe)
 	return result
 
 ## Nearest live enemy in the player's room, or null. Distance is
-## NOT filtered here — _can_interact applies INTERACT_RANGE.
+## NOT filtered here — _can_interact applies INTERACT_RANGE. The
+## result is memoized on (layout version, player room, player cell):
+## enemy membership/cells only change through _mark_enemies_dirty,
+## and the player's cell is part of the key, so a hit is exact.
 func _nearest_enemy_in_room() -> CombatEnemy:
 	if player == null or not is_instance_valid(player) or player.room == null:
+		_nearest_foe = null
+		_nearest_foe_version = -1
 		return null
+	var room_id := player.room.get_instance_id()
+	var pcell := _player_world_cell()
+	if _nearest_foe_version == _enemy_layout_version \
+			and _nearest_foe_room_id == room_id \
+			and _nearest_foe_cell == pcell:
+		var cached := _nearest_foe
+		if cached == null:
+			return null
+		if is_instance_valid(cached) and not cached.is_queued_for_deletion():
+			return cached
 	var best: CombatEnemy = null
 	var best_dist := 1 << 30
 	for foe in _enemies_in_room(player.room):
-		var dist := CombatGrid.get_distance(_player_world_cell(), foe.world_cell)
+		var dist := CombatGrid.get_distance(pcell, foe.world_cell)
 		if dist < best_dist:
 			best_dist = dist
 			best = foe
+	_nearest_foe = best
+	_nearest_foe_version = _enemy_layout_version
+	_nearest_foe_room_id = room_id
+	_nearest_foe_cell = pcell
 	return best
 
 ## Base encounter guards shared by E-interact and hostile-room
@@ -368,11 +465,17 @@ func _can_interact() -> bool:
 	var foe := _nearest_enemy_in_room()
 	if foe == null:
 		return false
+	# Cheap range gate first: the encounter/modal guards cost group
+	# lookups every call, so only pay them while a foe is actually
+	# in reach (the prompt hides anyway past INTERACT_RANGE).
+	if CombatGrid.get_distance(_player_world_cell(), foe.world_cell) \
+			> INTERACT_RANGE:
+		return false
 	if not _encounter_ready():
 		return false
 	if player._is_moving:
 		return false
-	return CombatGrid.get_distance(_player_world_cell(), foe.world_cell) <= INTERACT_RANGE
+	return true
 
 ## Real modal blockers: panels, chat, editors, overlays. Build Mode
 ## (BlockPlacementController.construction_mode) is NOT one — it's a
@@ -459,9 +562,11 @@ func _begin_encounter(room: Room) -> bool:
 		var foe_id: StringName = ENEMY_ID if i == 0 \
 			else StringName("enemy_%d" % (i + 1))
 		foe.combatant_id = foe_id
+		var foe_def := EnemyCatalog.def(foe.enemy_id)
 		var foe_combatant := Combatant.new(foe_id, foe.display_name,
 			ENEMY_TEAM, foe.world_cell, foe.max_hp, foe.elevation,
-			foe.height_units, MOVE_BUDGET, 1.0)
+			foe.height_units,
+			int(foe_def.get("move_budget", MOVE_BUDGET)), 1.0)
 		if i == 0:
 			_enemy_combatant = foe_combatant
 		_foe_combatants.append(foe_combatant)
@@ -552,6 +657,12 @@ func _on_combatant_moved(combatant: Combatant, from: Vector2i,
 				foe.animate_to_path(path)
 			else:
 				foe.place_at_world(to, combatant.elevation)
+			# animate_to_path/place_at_world commit world_cell
+			# immediately — invalidate the per-frame caches (the
+			# combatant cell moved too, so the hover foe_sig as well).
+			_mark_enemies_dirty()
+			_layout_version += 1
+			_roster_sync(foe)
 	if ui != null:
 		ui.refresh()
 
@@ -577,11 +688,19 @@ func _on_attack_resolved(actor: Combatant, target: Combatant,
 	if actor_foe is CombatEnemy and is_instance_valid(actor_foe):
 		(actor_foe as CombatEnemy).face_toward_world(_player_world_cell())
 		(actor_foe as CombatEnemy).play_attack()
+		_roster_sync(actor_foe as CombatEnemy)
 	var target_foe := _combatant_node(target.id)
 	if target_foe is CombatEnemy and is_instance_valid(target_foe):
 		(target_foe as CombatEnemy).play_attacked()
 		if target_hp <= 0:
 			(target_foe as CombatEnemy).play_death()
+			# Defeated stays defeated: the roster record dies with
+			# the foe so floor-switch restores never bring it back.
+			_roster_remove(target_foe as CombatEnemy)
+		# play_death flips death_pending — foes leave the "live"
+		# set the per-frame caches filter on.
+		_mark_enemies_dirty()
+		_layout_version += 1
 	_combat_feedback(actor, target, damage)
 
 ## Cosmetic hit feedback layered on the animation clips: lunge,
@@ -772,6 +891,13 @@ func _teardown_session() -> void:
 	_combat_enemies.clear()
 	_foe_combatants.clear()
 	_refresh_enemy_ref()
+	# Fighters left the live set — rebuild room buckets and drop the
+	# memoized nearest foe / hover foe_sig with the session.
+	_mark_enemies_dirty()
+	_nearest_foe = null
+	_nearest_foe_version = -1
+	_foe_sig = ""
+	_foe_sig_version = -1
 	if ui != null:
 		ui.target_mode = CombatUI.TargetMode.IDLE
 
@@ -796,8 +922,9 @@ func _update_enemy_room_visuals() -> void:
 		if foe == null or not is_instance_valid(foe):
 			continue
 		var room := foe.room
-		foe.visible = visuals != null \
-			and visuals.is_room_revealed(room)
+		var revealed := visuals != null and visuals.is_room_revealed(room)
+		if foe.visible != revealed:
+			foe.visible = revealed
 		foe.set_room_deemphasis(
 			room.deemphasis_material if room != null else null)
 
@@ -825,14 +952,17 @@ func _update_wander(delta: float) -> void:
 	_wander_cooldown = randf_range(WANDER_MIN_DELAY, WANDER_MAX_DELAY)
 	_wander_step(candidates[randi() % candidates.size()])
 
-## Per-room CombatGrid for wander pathing, built lazily.
-func _wander_grid_for(room: Room) -> CombatGrid:
+## Per-room CombatGrid shared by wander pathing, spawn-cell picks,
+## and spawn validation — all read-only queries over the same
+## BlockLayer+Room, so one cached instance per room is safe. Built
+## lazily, cleared on floor switch.
+func _room_grid_for(room: Room) -> CombatGrid:
 	var key := room.get_instance_id()
-	var grid: CombatGrid = _wander_grids.get(key)
+	var grid: CombatGrid = _room_grids.get(key)
 	if grid == null:
 		grid = CombatGrid.new()
 		grid.setup(room.block_layer, room)
-		_wander_grids[key] = grid
+		_room_grids[key] = grid
 	return grid
 
 ## Picks a random standable room cell a few steps away (never the
@@ -844,7 +974,7 @@ func _wander_step(foe: CombatEnemy) -> void:
 	var room := foe.room
 	if room == null or room.block_layer == null or room.grid == null:
 		return
-	var grid := _wander_grid_for(room)
+	var grid := _room_grid_for(room)
 	var target := _pick_wander_cell(room, foe, grid)
 	if target.x < 0:
 		return
@@ -859,12 +989,19 @@ func _wander_step(foe: CombatEnemy) -> void:
 	if path.size() < 2:
 		return
 	foe.animate_to_path(path, WANDER_STEP_SECONDS)
+	# world_cell commits inside animate_to_path (the tween is
+	# presentation-only) — nearest-foe/prompt caches must refresh.
+	_enemy_layout_version += 1
+	_roster_sync(foe)
 
 func _pick_wander_cell(room: Room, foe: CombatEnemy, grid: CombatGrid) -> Vector2i:
 	var candidates: Array[Vector2i] = []
 	var player_cell := _player_world_cell()
 	var player_here := player != null and is_instance_valid(player) \
 		and player.room == room
+	# Occupancy set built once per pick instead of an enemy scan per
+	# candidate cell (O(cells × enemies) -> O(cells + enemies)).
+	var taken := _occupied_cells_for(room)
 	for y in room.size.y:
 		for x in room.size.x:
 			var local := Vector2i(x, y)
@@ -879,14 +1016,7 @@ func _pick_wander_cell(room: Room, foe: CombatEnemy, grid: CombatGrid) -> Vector
 			if player_here and CombatGrid.get_distance(world_cell, player_cell) \
 					< WANDER_PLAYER_CLEARANCE:
 				continue
-			var taken := false
-			for other in enemies:
-				if other != foe and is_instance_valid(other) \
-						and not other.death_pending and other.room == room \
-						and other.world_cell == world_cell:
-					taken = true
-					break
-			if taken:
+			if taken.has(world_cell):
 				continue
 			if not grid.can_stand(world_cell, foe.height_units):
 				continue
@@ -903,19 +1033,58 @@ func _pick_wander_cell(room: Room, foe: CombatEnemy, grid: CombatGrid) -> Vector
 ## while an encounter is live (the countdown restarts fresh after
 ## teardown instead of dumping a backlog of spawns).
 func _update_enemy_spawns(delta: float) -> void:
+	_prune_roster()
 	if not _mp_allows_combat() or session != null:
 		_spawn_countdown = SPAWN_INTERVAL
+		# Drop any queued wave — spawning during/after an encounter
+		# would dump a backlog the player never asked for.
+		_pending_spawns.clear()
+		return
+	# Drain at most ONE queued spawn per frame: a wave spanning
+	# several rooms/entries no longer stacks every spawn's cost
+	# (cell scan, first-use work) into the countdown frame.
+	if not _pending_spawns.is_empty():
+		_spawn_next_director_enemy()
 		return
 	_spawn_countdown -= delta
 	if _spawn_countdown > 0.0:
 		return
 	_spawn_countdown = SPAWN_INTERVAL
 	_spawn_wave()
+	# Single-entry waves still land on the interval tick — drain the
+	# first queued spawn immediately.
+	if not _pending_spawns.is_empty():
+		_spawn_next_director_enemy()
+
+## Pops the next queued director spawn and fires it after
+## re-validating room and cap (counts can shift while an entry
+## waits — duplicate spec entries, admin edits). One spawn max per
+## call keeps the per-frame budget honest.
+func _spawn_next_director_enemy() -> void:
+	if _pending_spawns.is_empty():
+		return
+	var entry: Dictionary = _pending_spawns.pop_front()
+	var room: Room = entry.get("room")
+	if room == null or not is_instance_valid(room):
+		return
+	var enemy_id := StringName(entry.get("enemy", &""))
+	var cap := int(entry.get("cap", 0))
+	# cap is the INITIAL population for this spec entry — seeded
+	# counts spawns-ever, so kills never reopen the entry.
+	if cap <= 0 or _roster_seeded_count(room, enemy_id) >= cap:
+		return
+	var foe := _spawn_director_enemy(room, enemy_id)
+	if foe != null:
+		_roster_mark_seeded(room, enemy_id)
 
 ## One spawn wave: for every room on the active floor whose spec has
-## enemy_spawns, each under-filled entry gets ONE new enemy (cap =
-## concurrent alive, so a room configured for 2 slimes reaches 2
-## over two waves and refills after kills).
+## enemy_spawns, each entry that hasn't reached its INITIAL
+## population yet gets ONE queued spawn (count = total-ever spawns
+## for that entry — kills permanently reduce the living set and
+## restores never count, so a room seeds once and never refills).
+## The wave only QUEUES spawns — _update_enemy_spawns drains
+## _pending_spawns one per frame so multi-type waves don't hitch a
+## single frame.
 func _spawn_wave() -> void:
 	if _floor_manager == null or _floor_manager.active_floor == null:
 		return
@@ -935,9 +1104,10 @@ func _spawn_wave() -> void:
 			var cap := int((entry as Dictionary).get("count", 0))
 			if cap <= 0 or not EnemyCatalog.has(enemy_id):
 				continue
-			if _alive_count_in_room(room, enemy_id) >= cap:
+			if _roster_seeded_count(room, enemy_id) >= cap:
 				continue
-			_spawn_director_enemy(room, enemy_id)
+			_pending_spawns.append(
+				{"room": room, "enemy": enemy_id, "cap": cap})
 
 ## Live (not death-animating, not queued) enemies of one catalog id
 ## inside a room. Legacy &""-id spawns count as slime.
@@ -970,6 +1140,21 @@ func _spawn_director_enemy(room: Room, enemy_id: StringName) -> CombatEnemy:
 		_check_hostile_room(room)
 	return foe
 
+## Set of world cells occupied by live enemies, as a Dictionary for
+## O(1) membership tests. room == null collects every live foe (any
+## room — the /summon probe's old semantics); a Room argument
+## restricts to foes standing in it, matching each caller's filter.
+func _occupied_cells_for(room: Room = null) -> Dictionary:
+	var taken := {}
+	for foe in enemies:
+		if foe == null or not is_instance_valid(foe) \
+				or foe.is_queued_for_deletion() or foe.death_pending:
+			continue
+		if room != null and foe.room != room:
+			continue
+		taken[foe.world_cell] = true
+	return taken
+
 ## Random standable room-local spawn cell: inside the footprint, not
 ## the player's cell, not occupied by a live enemy, and — while the
 ## player stands in the room — at least 3 cells away so a passive
@@ -977,11 +1162,11 @@ func _spawn_director_enemy(room: Room, enemy_id: StringName) -> CombatEnemy:
 func _pick_spawn_cell(room: Room) -> Vector2i:
 	if room.block_layer == null or room.grid == null:
 		return Vector2i(-1, -1)
-	var probe := CombatGrid.new()
-	probe.setup(room.block_layer, room)
+	var probe := _room_grid_for(room)
 	var player_here := player != null and is_instance_valid(player) \
 		and player.room == room
 	var player_cell := _player_world_cell()
+	var taken := _occupied_cells_for(room)
 	var candidates: Array[Vector2i] = []
 	for y in room.size.y:
 		for x in room.size.x:
@@ -993,13 +1178,7 @@ func _pick_spawn_cell(room: Room) -> Vector2i:
 				continue
 			if player_here and CombatGrid.get_distance(world_cell, player_cell) < 3:
 				continue
-			var occupied := false
-			for foe in enemies:
-				if is_instance_valid(foe) and not foe.death_pending \
-						and foe.room == room and foe.world_cell == world_cell:
-					occupied = true
-					break
-			if occupied:
+			if taken.has(world_cell):
 				continue
 			if not probe.can_stand(world_cell, 2.0):
 				continue
@@ -1092,12 +1271,25 @@ func enemy_take_turn(enemy_id: StringName = &"") -> void:
 	if _player_combatant == null or not _player_combatant.is_alive():
 		s.end_turn()
 		return
-	if not _enemy_can_attack(ec):
-		var dest := _enemy_best_move(ec)
-		if dest != ec.cell:
-			resolver.move(cid, dest)
-	if _enemy_can_attack(ec):
-		resolver.attack(cid, PLAYER_ID)
+	# Catalog-driven attack profile: range/damage default to the
+	# classic melee attack; ai selects the movement behavior.
+	var foe := _combatant_node(cid) as CombatEnemy
+	var def := EnemyCatalog.def(foe.enemy_id) if foe != null else {}
+	var attack_range := int(def.get("attack_range", 1))
+	var attack_damage := int(def.get("attack_damage",
+		CombatActionResolver.ATTACK_DAMAGE))
+	if StringName(def.get("ai", &"")) == &"hit_and_run":
+		_hit_and_run_turn(ec, cid, attack_range, attack_damage)
+	elif StringName(def.get("ai", &"")) == &"support":
+		_support_turn(ec, cid, attack_range, attack_damage,
+			int(def.get("heal_amount", 2)), int(def.get("heal_every", 2)))
+	else:
+		if not _enemy_can_attack(ec, attack_range):
+			var dest := _enemy_best_move(ec)
+			if dest != ec.cell:
+				resolver.move(cid, dest)
+		if _enemy_can_attack(ec, attack_range):
+			resolver.attack(cid, PLAYER_ID, attack_range, attack_damage)
 	s.end_turn()
 
 ## Id of the first living enemy-team combatant (registration order),
@@ -1110,12 +1302,13 @@ func _first_enemy_combatant_id() -> StringName:
 			return c.id
 	return &""
 
-func _enemy_can_attack(ec: Combatant) -> bool:
+func _enemy_can_attack(ec: Combatant, attack_range := 1) -> bool:
 	if ec == null or _player_combatant == null:
 		return false
 	if ec.act_used or not _player_combatant.is_alive():
 		return false
-	if CombatGrid.get_distance(ec.cell, _player_combatant.cell) != 1:
+	var dist := CombatGrid.get_distance(ec.cell, _player_combatant.cell)
+	if dist < 1 or dist > attack_range:
 		return false
 	return combat_grid.has_line_of_sight(ec.cell, ec.elevation, ec.height,
 		_player_combatant.cell, _player_combatant.elevation,
@@ -1141,6 +1334,110 @@ func _enemy_best_move(ec: Combatant) -> Vector2i:
 			best_dist = dist
 			best_cost = cost
 	return best
+
+## Hit-and-run enemy turn: close to a firing position inside
+## attack_range, shoot, then quit — the retreat reuses whatever move
+## budget the approach left (the resolver rejects over-budget moves
+## for free, so a long approach simply means a shorter flee).
+func _hit_and_run_turn(ec: Combatant, cid: StringName,
+		attack_range: int, attack_damage: int) -> void:
+	if not _enemy_can_attack(ec, attack_range):
+		var dest := _enemy_standoff_move(ec, attack_range)
+		if dest != ec.cell:
+			resolver.move(cid, dest)
+	if _enemy_can_attack(ec, attack_range):
+		resolver.attack(cid, PLAYER_ID, attack_range, attack_damage)
+		_enemy_retreat_move(ec)
+
+## Firing position for ranged enemies: the FARTHEST reachable cell
+## still inside attack_range (shoot from max distance). When nothing
+## reachable is in range it falls back to the melee approach — the
+## closest reachable cell. The BFS budget is the REMAINING move
+## allowance so every offered cell is affordable.
+func _enemy_standoff_move(ec: Combatant, attack_range: int) -> Vector2i:
+	var remaining := ec.move_budget - ec.move_cells_used
+	if remaining <= 0 or _player_combatant == null:
+		return ec.cell
+	var reachable := combat_grid.get_reachable_cells(ec.cell,
+		ec.elevation, remaining, ec.height, ec.max_step_height,
+		_blocked_for(ec.id))
+	var best := ec.cell
+	var best_dist := -1
+	var best_cost := 0
+	for cell in reachable:
+		var dist := CombatGrid.get_distance(cell, _player_combatant.cell)
+		if dist < 1 or dist > attack_range:
+			continue
+		var cost: int = reachable[cell]
+		if dist > best_dist or (dist == best_dist and cost < best_cost):
+			best = cell
+			best_dist = dist
+			best_cost = cost
+	if best != ec.cell:
+		return best
+	return _enemy_best_move(ec)
+
+## Support enemy turn: every heal_every-th own turn, patch the most
+## wounded living ally (never self) for heal_amount HP, then fight —
+## approach to the farthest in-range cell and attack like normal.
+func _support_turn(ec: Combatant, cid: StringName,
+		attack_range: int, attack_damage: int,
+		heal_amount: int, heal_every: int) -> void:
+	if heal_every > 0 and ec.turns_taken > 0 \
+			and ec.turns_taken % heal_every == 0:
+		_support_heal(ec, heal_amount)
+	if not _enemy_can_attack(ec, attack_range):
+		var dest := _enemy_standoff_move(ec, attack_range)
+		if dest != ec.cell:
+			resolver.move(cid, dest)
+	if _enemy_can_attack(ec, attack_range):
+		resolver.attack(cid, PLAYER_ID, attack_range, attack_damage)
+
+## Heals the living enemy-team ally (excluding the caster) missing
+## the most HP, clamped by heal(). No wounded ally = no-op.
+func _support_heal(ec: Combatant, heal_amount: int) -> void:
+	if session == null or heal_amount <= 0:
+		return
+	var best: Combatant = null
+	var best_missing := 0
+	for c in session.combatants:
+		if c.team != ENEMY_TEAM or c == ec or not c.is_alive():
+			continue
+		var missing := c.max_hp - c.hp
+		if missing > best_missing:
+			best_missing = missing
+			best = c
+	if best == null:
+		return
+	best.heal(heal_amount)
+	if vfx != null:
+		vfx.spawn_heal_number(_cell_canvas_pos(best.cell), heal_amount)
+
+## Retreat step for hit-and-run enemies: the reachable cell with the
+## GREATEST Chebyshev distance from the player, ties -> lowest move
+## cost. Stays put when nothing reachable improves the separation.
+func _enemy_retreat_move(ec: Combatant) -> void:
+	if _player_combatant == null:
+		return
+	var remaining := ec.move_budget - ec.move_cells_used
+	if remaining <= 0:
+		return
+	var reachable := combat_grid.get_reachable_cells(ec.cell,
+		ec.elevation, remaining, ec.height, ec.max_step_height,
+		_blocked_for(ec.id))
+	var best := ec.cell
+	var best_dist := CombatGrid.get_distance(ec.cell, _player_combatant.cell)
+	var best_cost := 0
+	for cell in reachable:
+		var dist := CombatGrid.get_distance(cell, _player_combatant.cell)
+		var cost: int = reachable[cell]
+		if dist > best_dist \
+				or (dist == best_dist and best != ec.cell and cost < best_cost):
+			best = cell
+			best_dist = dist
+			best_cost = cost
+	if best != ec.cell:
+		resolver.move(ec.id, best)
 
 # ------------------------------------------------------------------
 # Player-facing actions (UI + tests)
@@ -1699,6 +1996,10 @@ func _apply_battle_start_cells(room: Room) -> void:
 	for foe in _combat_enemies:
 		if foe != null and is_instance_valid(foe):
 			foe.face_toward_world(_player_world_cell())
+			_roster_sync(foe)
+	# Marked-cell picks moved foes before registration — the layout
+	# caches must see the post-relocation cells.
+	_mark_enemies_dirty()
 
 ## Standable world cells for a spec's room-local marks, filtered
 ## through the combat grid (blocks, occupancy rules, elevation).
@@ -1761,25 +2062,29 @@ func _update_move_hover_at(hover_cell: Vector2i) -> void:
 	var need_reach := can_move and ui.target_mode == CombatUI.TargetMode.IDLE \
 		and (hovering_avatar or my_turn)
 	var reachable := _display_reachable() if need_reach else {}
-	# Valid targets + living-enemy cells feed the signature: the
-	# player can WASD-step while a targeting mode is armed and foes
-	# shift on their turns, so position-dependent markers must
-	# invalidate even when the hover cell itself hasn't moved.
-	var attack_targets: Array[Combatant] = []
-	var foe_sig := ""
-	for c in session.combatants:
-		if c.team != ENEMY_TEAM or not c.is_alive():
-			continue
-		foe_sig += "%s@%s;" % [c.id, c.cell]
-		if ui.target_mode == CombatUI.TargetMode.ATTACK \
-				and _is_valid_target(c):
-			attack_targets.append(c)
+	# Valid targets feed the marker build below; foe positions feed
+	# the signature. foe_sig is cached on _layout_version (bumped by
+	# enemy moves/defeats) so the per-frame string rebuild only
+	# happens when a foe actually moved or died.
+	var foe_sig := _current_foe_sig()
 	var sig := "%s|%s|%s|%s|%s|%s|%s" % [str(hover_cell), str(player_cell),
 		str(ui.target_mode), str(ui.armed_ability), str(ui.hovered_ability),
 		str(my_turn), foe_sig + str(reachable.keys())]
 	if sig == _hover_sig:
 		return
 	_hover_sig = sig
+	# Valid targets + living-enemy cells feed the signature: the
+	# player can WASD-step while a targeting mode is armed and foes
+	# shift on their turns, so position-dependent markers must
+	# invalidate even when the hover cell itself hasn't moved. The
+	# per-foe validity checks (range + LOS) only run when the
+	# signature actually changed — they're a pure function of the
+	# cells/mode/ability the sig already captures.
+	var attack_targets: Array[Combatant] = []
+	if ui.target_mode == CombatUI.TargetMode.ATTACK:
+		for c in session.combatants:
+			if c.team == ENEMY_TEAM and c.is_alive() and _is_valid_target(c):
+				attack_targets.append(c)
 	var markers: Array = []
 	# Skill preview: hovering a hotbar slot previews THAT ability;
 	# otherwise the armed ability previews itself. Enemy abilities
@@ -1853,6 +2158,19 @@ func _update_move_hover_at(hover_cell: Vector2i) -> void:
 				Color(1, 1, 1, 0)))
 	highlights.set_preview(preview)
 
+## "id@cell;" signature of living enemy combatants, rebuilt only
+## when _layout_version moved (enemy moves/defeats bump it). Feeds
+## _update_move_hover_at's change signature.
+func _current_foe_sig() -> String:
+	if _foe_sig_version != _layout_version:
+		_foe_sig = ""
+		if session != null:
+			for c in session.combatants:
+				if c.team == ENEMY_TEAM and c.is_alive():
+					_foe_sig += "%s@%s;" % [c.id, c.cell]
+		_foe_sig_version = _layout_version
+	return _foe_sig
+
 ## Marker dict for one world cell: canvas pos plus the cell's surface
 ## z-depth so textured markers occlude like normal tiles. The color
 ## is only a fallback tint when the texture is missing.
@@ -1896,23 +2214,38 @@ func spawn_enemy_at(room: Room, local_cell: Vector2i,
 				and foe.world_cell == world_cell:
 			push_warning("CombatManager: enemy spawn cell %s is occupied." % world_cell)
 			return null
-	var probe := CombatGrid.new()
-	probe.setup(room.block_layer, room)
+	var probe := _room_grid_for(room)
 	if not probe.can_stand(world_cell, 2.0):
 		push_warning("CombatManager: enemy spawn cell %s is not standable." % world_cell)
 		return null
+	var foe := _spawn_enemy_node(room, world_cell, probe, enemy_id)
+	enemies.append(foe)
+	_mark_enemies_dirty()
+	_refresh_enemy_ref()
+	foe.face_toward_world(_player_world_cell())
+	_roster_sync(foe)
+	return foe
+
+## Builds a CombatEnemy node for a validated world cell: room/grid
+## refs, instance id, catalog def applied BEFORE add_child so
+## CombatEnemy._ready builds the right sprites. Shared by
+## spawn_enemy_at (which then registers + roster-syncs) and the
+## floor-switch roster restore (which reuses the persisted
+## instance_id instead).
+func _spawn_enemy_node(room: Room, world_cell: Vector2i,
+		probe: CombatGrid, enemy_id: StringName) -> CombatEnemy:
 	var foe := CombatEnemy.new()
 	foe.name = "CombatEnemy"
 	foe.room = room
+	foe.room_coordinates = room.room_coordinates
 	foe.grid = room.grid
 	foe.block_layer = room.block_layer
 	foe.world_cell = world_cell
 	foe.elevation = probe.stand_elevation_at(world_cell)
+	foe.instance_id = _next_enemy_instance_id
+	_next_enemy_instance_id += 1
 	_apply_enemy_def(foe, enemy_id)
 	add_child(foe)
-	enemies.append(foe)
-	_refresh_enemy_ref()
-	foe.face_toward_world(_player_world_cell())
 	return foe
 
 ## Applies an EnemyCatalog def to a fresh CombatEnemy (before it
@@ -1942,13 +2275,14 @@ func spawn_prototype_enemy() -> CombatEnemy:
 		_wander_cooldown = randf_range(WANDER_MIN_DELAY, WANDER_MAX_DELAY)
 	return spawned
 
-## Debug/chat summon ("/summon slime"): places a prototype enemy on
-## the first standable cardinal cell starting at the player's facing
-## direction, then perpendiculars, then behind. Multiple summons are
-## allowed — every live enemy in the room joins the next encounter.
-## Returns a short player-facing message. Refuses during combat and
-## in multiplayer.
-func summon_enemy_in_front() -> String:
+## Debug/chat summon ("/summon <enemy>"): places an enemy on the
+## first standable cardinal cell starting at the player's facing
+## direction, then perpendiculars, then behind. enemy_id selects the
+## EnemyCatalog entry (&""/unknown = legacy slime defaults). Multiple
+## summons are allowed — every live enemy in the room joins the next
+## encounter. Returns a short player-facing message. Refuses during
+## combat and in multiplayer.
+func summon_enemy_in_front(enemy_id: StringName = &"") -> String:
 	_prune_enemies()
 	if session != null:
 		return "Can't summon during combat."
@@ -1960,10 +2294,12 @@ func summon_enemy_in_front() -> String:
 	if room.block_layer == null or room.grid == null:
 		return "Room isn't ready."
 	var front := player.facing_direction
-	var probe := CombatGrid.new()
-	probe.setup(room.block_layer, room)
+	var probe := _room_grid_for(room)
 	var dirs: Array[Vector2i] = [front, Vector2i(-front.y, front.x),
 		Vector2i(front.y, -front.x), -front]
+	# Occupancy set once for all four candidate dirs (the old code
+	# scanned every enemy per direction).
+	var taken := _occupied_cells_for()
 	for dir in dirs:
 		var local := room.local_cell_coordinates(_player_world_cell() + dir)
 		if local.x < 0 or local.y < 0 or local.x >= room.size.x \
@@ -1974,17 +2310,11 @@ func summon_enemy_in_front() -> String:
 		var world_cell := room.world_cell_coordinates(local)
 		if world_cell == _player_world_cell():
 			continue
-		var occupied := false
-		for foe in enemies:
-			if is_instance_valid(foe) and not foe.death_pending \
-					and foe.world_cell == world_cell:
-				occupied = true
-				break
-		if occupied:
+		if taken.has(world_cell):
 			continue
 		if not probe.can_stand(world_cell, 2.0):
 			continue
-		var spawned := spawn_enemy_at(room, local)
+		var spawned := spawn_enemy_at(room, local, enemy_id)
 		if spawned == null:
 			continue
 		spawned.face_toward_world(_player_world_cell())
@@ -1992,12 +2322,13 @@ func summon_enemy_in_front() -> String:
 		# ambiently wander until fought.
 		wander_enabled = true
 		_wander_cooldown = randf_range(WANDER_MIN_DELAY, WANDER_MAX_DELAY)
-		return "Slime summoned."
+		var display := "Slime" if enemy_id == &"" \
+			else EnemyCatalog.display_name(enemy_id)
+		return "%s summoned." % display
 	return "No standable cell in front of you."
 
 func _find_enemy_cell(room: Room) -> Vector2i:
-	var probe := CombatGrid.new()
-	probe.setup(room.block_layer, room)
+	var probe := _room_grid_for(room)
 	var player_world := _player_world_cell()
 	var preferred := player_world + Vector2i(3, 0)
 	var best := Vector2i(-1, -1)
@@ -2022,13 +2353,214 @@ func _find_enemy_cell(room: Room) -> Vector2i:
 	return best
 
 # ------------------------------------------------------------------
+# Live-enemy roster (in-memory persistence across floor switches)
+# ------------------------------------------------------------------
+
+## Floor bucket key for roster writes: the active floor's id, or &""
+## for bare fixtures with no FloorManager (they can never trigger a
+## floor_switched restore anyway).
+func _roster_floor_key() -> StringName:
+	if _floor_manager != null and _floor_manager.active_floor != null:
+		return _floor_manager.active_floor.floor_id
+	return &""
+
+## Floor-level roster bucket {"floor_ref", "rooms"}; created on
+## demand. floor_ref pins the Floor instance so a delete+recreate
+## under the same id can't inherit stale enemies (_prune_roster).
+func _roster_floor_entry(floor_id: StringName,
+		create := false) -> Dictionary:
+	var entry: Dictionary = _enemy_roster.get(floor_id, {})
+	if entry.is_empty() and create:
+		var floor_ref: Floor = null
+		if _floor_manager != null and _floor_manager.active_floor != null \
+				and _floor_manager.active_floor.floor_id == floor_id:
+			floor_ref = _floor_manager.active_floor
+		entry = {"floor_ref": floor_ref, "rooms": {}}
+		_enemy_roster[floor_id] = entry
+	return entry
+
+## Room-level bucket {"seeded", "enemies"} inside a floor entry.
+func _roster_room_entry(floor_id: StringName, coords: Vector2i,
+		create := false) -> Dictionary:
+	var floor_entry := _roster_floor_entry(floor_id, create)
+	if floor_entry.is_empty():
+		return {}
+	var rooms: Dictionary = floor_entry["rooms"]
+	var room_entry: Dictionary = rooms.get(coords, {})
+	if room_entry.is_empty() and create:
+		room_entry = {"seeded": {}, "enemies": []}
+		rooms[coords] = room_entry
+	return room_entry
+
+## Upserts the roster record mirroring a live foe — the single write
+## path for spawn, wander-hop commit, combat move/relocation, and
+## facing changes. Records persist while the foe lives; death calls
+## _roster_remove instead. No-op for unrostered foes or foes whose
+## room is already gone.
+func _roster_sync(foe: CombatEnemy) -> void:
+	if foe == null or foe.instance_id == 0 or foe.room == null \
+			or not is_instance_valid(foe.room):
+		return
+	var room_entry := _roster_room_entry(
+		_roster_floor_key(), foe.room_coordinates, true)
+	var records: Array = room_entry["enemies"]
+	var local := foe.room.local_cell_coordinates(foe.world_cell)
+	for rec in records:
+		if int(rec.get("instance_id", 0)) == foe.instance_id:
+			rec["enemy_id"] = _foe_catalog_id(foe)
+			rec["local"] = local
+			rec["elevation"] = foe.elevation
+			rec["facing"] = foe.facing
+			return
+	records.append({
+		"instance_id": foe.instance_id,
+		"enemy_id": _foe_catalog_id(foe),
+		"local": local,
+		"elevation": foe.elevation,
+		"facing": foe.facing,
+	})
+
+## Removes a foe's roster record — the death path. Scans every floor
+## bucket because records stay keyed under the floor they spawned on,
+## which may not be the active one.
+func _roster_remove(foe: CombatEnemy) -> void:
+	if foe == null or foe.instance_id == 0:
+		return
+	for floor_id in _enemy_roster:
+		var rooms: Dictionary = _enemy_roster[floor_id].get("rooms", {})
+		for coords in rooms:
+			var records: Array = rooms[coords].get("enemies", [])
+			for i in range(records.size() - 1, -1, -1):
+				if int(records[i].get("instance_id", 0)) == foe.instance_id:
+					records.remove_at(i)
+					return
+
+## Initial-population spawns already consumed for a room's spec
+## entry. Restored living foes do NOT count here — they were counted
+## when they originally spawned, so restores can't retrigger the
+## director.
+func _roster_seeded_count(room: Room, enemy_id: StringName) -> int:
+	var floor_entry := _roster_floor_entry(_roster_floor_key())
+	if floor_entry.is_empty():
+		return 0
+	var room_entry: Dictionary = floor_entry.get("rooms", {}).get(
+		room.room_coordinates, {})
+	var seeded: Dictionary = room_entry.get("seeded", {})
+	return int(seeded.get(enemy_id, 0))
+
+## Marks one initial-population spawn as consumed. Called only after
+## a director spawn actually succeeds — failed cell picks retry on a
+## later wave.
+func _roster_mark_seeded(room: Room, enemy_id: StringName) -> void:
+	var room_entry := _roster_room_entry(
+		_roster_floor_key(), room.room_coordinates, true)
+	var seeded: Dictionary = room_entry["seeded"]
+	seeded[enemy_id] = int(seeded.get(enemy_id, 0)) + 1
+
+## Drops roster buckets whose floor was deleted — or deleted and
+## recreated under the same id (floor_ref identity check catches
+## both). For the ACTIVE floor only, also drops room entries whose
+## room no longer exists (admin delete_room). Inactive floors can't
+## be room-validated — their worlds aren't loaded — so stale room
+## entries there are dropped lazily by _restore_roster on reload.
+## Runs from _update_enemy_spawns; cheap while the roster is small.
+func _prune_roster() -> void:
+	if _enemy_roster.is_empty() or _floor_manager == null:
+		return
+	var active := _floor_manager.active_floor
+	var world := get_tree().get_first_node_in_group(&"room_worlds") as RoomWorld
+	for floor_id in _enemy_roster.keys():
+		if floor_id == &"":
+			continue
+		var floor_entry: Dictionary = _enemy_roster[floor_id]
+		var floor_ref: Floor = floor_entry.get("floor_ref")
+		var current := _floor_manager.get_floor(floor_id)
+		if floor_ref == null or current == null or current != floor_ref:
+			_enemy_roster.erase(floor_id)
+			continue
+		if current == active and world != null:
+			var rooms: Dictionary = floor_entry.get("rooms", {})
+			for coords in rooms.keys():
+				if world.get_room(coords) == null:
+					rooms.erase(coords)
+
+## Rebuilds the freshly materialized floor's live enemies from its
+## roster bucket after a floor switch freed every Room node. Each
+## record respawns at its stored room-local cell with its catalog id
+## and facing. Cells are validated against the REBUILT layout —
+## footprint/can_stand/player-cell/occupancy failures skip the spawn
+## with a warning, never silently relocate; room entries that no
+## longer exist are dropped so a re-added room reseeds cleanly.
+func _restore_roster(floor_def: Floor) -> void:
+	if floor_def == null:
+		return
+	var floor_entry := _roster_floor_entry(floor_def.floor_id)
+	if floor_entry.is_empty():
+		return
+	var rooms: Dictionary = floor_entry.get("rooms", {})
+	if rooms.is_empty():
+		return
+	var world := get_tree().get_first_node_in_group(&"room_worlds") as RoomWorld
+	if world == null:
+		return
+	for coords in rooms.keys():
+		var room := world.get_room(coords)
+		var room_entry: Dictionary = rooms[coords]
+		if room == null or not is_instance_valid(room):
+			rooms.erase(coords)
+			continue
+		for rec in room_entry.get("enemies", []):
+			_restore_roster_enemy(room, rec)
+
+func _restore_roster_enemy(room: Room, rec: Dictionary) -> void:
+	var local: Vector2i = rec.get("local", Vector2i(-1, -1))
+	var world_cell := room.world_cell_coordinates(local)
+	var reason := ""
+	if local.x < 0 or local.y < 0 \
+			or not room.has_footprint_cell(local):
+		reason = "cell outside the room footprint"
+	elif world_cell == _player_world_cell():
+		reason = "cell is the player's cell"
+	else:
+		var probe := _room_grid_for(room)
+		if not probe.can_stand(world_cell, 2.0):
+			reason = "cell is not standable"
+		elif _occupied_cells_for(room).has(world_cell):
+			reason = "cell is occupied"
+	if reason != "":
+		push_warning("CombatManager: roster enemy %s not restored in %s — %s." % [
+			str(rec.get("enemy_id", "?")), str(room.room_coordinates), reason])
+		return
+	var probe := _room_grid_for(room)
+	var foe := _spawn_enemy_node(room, world_cell, probe,
+		StringName(rec.get("enemy_id", &"")))
+	if foe == null:
+		return
+	# Restore the persisted identity + facing; the node spawn assigned
+	# a fresh instance_id, so roll the counter past the restored one.
+	var rec_id := int(rec.get("instance_id", 0))
+	if rec_id > 0:
+		foe.instance_id = rec_id
+		_next_enemy_instance_id = maxi(_next_enemy_instance_id, rec_id + 1)
+	enemies.append(foe)
+	_mark_enemies_dirty()
+	_refresh_enemy_ref()
+	var facing: Vector2i = rec.get("facing", Vector2i(0, 1))
+	if facing != Vector2i.ZERO:
+		foe._set_facing(facing)
+	_roster_sync(foe)
+
+# ------------------------------------------------------------------
 # Lifecycle safety
 # ------------------------------------------------------------------
 
 ## Floor switches invalidate every room-scoped ref the encounter
-## used; end any active fight and despawn the prototype enemy (it
-## belonged to the old floor's world and is not persisted).
-func _on_floor_switched(_floor_def: Floor) -> void:
+## used; end any active fight and despawn every live enemy NODE —
+## the roster keeps their records keyed by floor/room coordinates,
+## and _restore_roster rebuilds the NEW floor's set against its
+## freshly materialized rooms. Enemies belonging to other floors
+## stay parked in their own roster buckets until that floor reloads.
+func _on_floor_switched(floor_def: Floor) -> void:
 	if session != null:
 		session.end_encounter()
 	# A floor switch re-places the player anyway; this also clears any
@@ -2042,4 +2574,11 @@ func _on_floor_switched(_floor_def: Floor) -> void:
 	enemy = null
 	_combat_enemies.clear()
 	_foe_combatants.clear()
-	_wander_grids.clear()
+	_room_grids.clear()
+	_pending_spawns.clear()
+	_room_foes_cache.clear()
+	_room_foes_dirty = true
+	_enemy_layout_version += 1
+	_nearest_foe = null
+	_nearest_foe_version = -1
+	_restore_roster(floor_def)

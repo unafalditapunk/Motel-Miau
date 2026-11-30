@@ -30,6 +30,8 @@ var _manager: CombatManager
 var _frames := 0
 var _phase := 0
 var _mv_step := 0
+var _gs_done := false
+var _ws_done := false
 var _wait_frames := 0
 var _failures: Array[String] = []
 
@@ -96,6 +98,12 @@ func _process(_delta: float) -> bool:
 	_wait_frames = 0
 	if _run_movement_step():
 		return false
+	if not _gs_done:
+		_gs_done = true
+		_test_green_slime_hit_and_run()
+	if not _ws_done:
+		_ws_done = true
+		_test_white_slime_support()
 	_report()
 	quit()
 	return true
@@ -346,6 +354,111 @@ func _key(keycode: Key) -> InputEventKey:
 	ev.physical_keycode = keycode
 	ev.pressed = true
 	return ev
+
+# ------------------------------------------------------------------
+# Baby Green Slime: ranged attack + hit-and-run AI + 3-cell budget
+# ------------------------------------------------------------------
+
+func _test_green_slime_hit_and_run() -> void:
+	# The movement encounter is still live — end it cleanly first.
+	if _manager.session != null:
+		_manager.session.end_encounter()
+	var foe := _manager.spawn_enemy_at(_room, Vector2i(2, 6),
+		EnemyCatalog.GREEN_SLIME)
+	_expect(foe != null, "green slime should spawn")
+	if foe == null:
+		return
+	_expect(foe.display_name == "Baby Green Slime" and foe.max_hp == 6,
+		"green slime catalog fields wrong: %s / %d"
+		% [foe.display_name, foe.max_hp])
+	# Park the player within interact range (dist 2) of the slime.
+	_player.place_at(Vector2i(4, 5), 0.0)
+	_expect(_manager.try_interact(), "green slime encounter should start")
+	var session := _manager.session
+	var pc := _manager.player_combatant()
+	var ec := _manager.enemy_combatant()
+	if session == null or pc == null or ec == null:
+		_expect(false, "green slime combatants missing")
+		return
+	_expect(ec.move_budget == 3,
+		"green slime should have a 3-cell move budget, got %d"
+		% ec.move_budget)
+	# Player opens the fight — pass the turn so the slime acts.
+	_manager.player_end_turn()
+	_expect(session.is_turn(ec.id), "slime should hold the turn")
+	# Turn 1: in range already -> shoot (1 dmg) then retreat.
+	var hp_before: int = pc.hp
+	var dist_before := CombatGrid.get_distance(ec.cell, pc.cell)
+	_manager.enemy_take_turn(ec.id)
+	_expect(pc.hp == hp_before - 1,
+		"slime should deal 1 damage, got %d -> %d" % [hp_before, pc.hp])
+	var dist_after := CombatGrid.get_distance(ec.cell, pc.cell)
+	_expect(dist_after > dist_before,
+		"hit-and-run slime should retreat, dist %d -> %d"
+		% [dist_before, dist_after])
+	# Turn 2: the slime starts beyond melee range after its retreat,
+	# so a landed hit proves the ranged attack (range 3, not adjacency).
+	_manager.player_end_turn()
+	if not session.is_turn(ec.id):
+		_expect(false, "turn should return to the slime")
+		return
+	hp_before = pc.hp
+	dist_before = CombatGrid.get_distance(ec.cell, pc.cell)
+	_expect(dist_before > 1,
+		"slime should be beyond melee range, dist %d" % dist_before)
+	_manager.enemy_take_turn(ec.id)
+	_expect(pc.hp == hp_before - 1,
+		"ranged slime should deal 1 damage again, got %d -> %d"
+		% [hp_before, pc.hp])
+
+# ------------------------------------------------------------------
+# Baby White Slime: support AI — heal ally every 2 turns + range-2
+# ------------------------------------------------------------------
+
+func _test_white_slime_support() -> void:
+	if _manager.session != null:
+		_manager.session.end_encounter()
+	# White support slime west, blue melee slime south — both join.
+	var white := _manager.spawn_enemy_at(_room, Vector2i(1, 6),
+		EnemyCatalog.WHITE_SLIME)
+	var blue := _manager.spawn_enemy_at(_room, Vector2i(4, 6))
+	_expect(white != null and blue != null,
+		"white/blue slimes should spawn")
+	if white == null or blue == null:
+		return
+	# Player local (4,5): blue is adjacent (dist 1), white is dist 3 —
+	# beyond its range-2 attack, inside its approach budget.
+	_player.place_at(Vector2i(4, 5), 0.0)
+	_expect(_manager.try_interact(), "support encounter should start")
+	var session := _manager.session
+	var pc := _manager.player_combatant()
+	var wc := session.get_combatant(&"enemy") if session != null else null
+	var bc := session.get_combatant(&"enemy_2") if session != null else null
+	if session == null or pc == null or wc == null or bc == null:
+		_expect(false, "support combatants missing")
+		return
+	# Turn order: player -> white(enemy) -> blue(enemy_2) -> player.
+	# turns_taken counts turns BEGINNAN — white's first starts now.
+	_manager.player_end_turn()
+	_expect(wc.turns_taken == 1, "white's first turn should count 1")
+	_manager.enemy_take_turn(&"enemy")
+	# White closes to range 2 and hits for 1 (not melee damage 2).
+	_expect(pc.hp == CombatManager.PLAYER_HP - 1,
+		"white should deal 1 damage from range 2, got hp %d" % pc.hp)
+	# Blue's melee turn: adjacent, flat 2 damage.
+	_manager.enemy_take_turn(&"enemy_2")
+	_expect(pc.hp == CombatManager.PLAYER_HP - 3,
+		"blue should follow with 2 melee damage, got hp %d" % pc.hp)
+	# Wound the blue ally, then white's SECOND turn procs the heal.
+	bc.hp = 5
+	_manager.player_end_turn()
+	_expect(session.is_turn(wc.id), "turn should return to white")
+	_expect(wc.turns_taken == 2, "white's second turn should count 2")
+	_manager.enemy_take_turn(&"enemy")
+	_expect(bc.hp == 7,
+		"white should heal the wounded ally +2, got hp %d" % bc.hp)
+	_expect(pc.hp == CombatManager.PLAYER_HP - 4,
+		"white should attack again for 1, got hp %d" % pc.hp)
 
 func _combatant(id: StringName) -> Combatant:
 	return _manager.session.get_combatant(id) if _manager.session != null else null
