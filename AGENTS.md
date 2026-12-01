@@ -6,11 +6,17 @@ Godot 4.7 project (GDScript). Isometric 64×32 tiles via `IsometricGrid` resourc
 
 Godot binary: `C:\Users\Mauro\Downloads\Godot_v4.7.2-stable_win64.exe\Godot_v4.7.2-stable_win64_console.exe`
 
-Run the whole suite (deterministic order, nonzero exit on failure):
+Run the whole suite (deterministic reporting order, nonzero exit on
+failure). Tests run in PARALLEL — each is an independent Godot process
+with its own `user://smoke_*` scratch save dir, so they must never
+share save paths:
 
 ```
 .\run_tests.ps1                 # Windows PowerShell; -Godot <path> or $env:GODOT to override
 .\run_tests.sh                  # bash; GODOT=/path/to/godot ./run_tests.sh [filter]
+
+$env:JOBS = "4"                 # or JOBS=4 ./run_tests.sh — default: CPU count, capped at 8
+.\run_tests.ps1 -Jobs 1         # sequential fallback
 ```
 
 Or a single test:
@@ -836,9 +842,16 @@ bullets below.
   same idle-hide; off-turn/enemy turns and post-combat restore it.
 - Creation Mode (Phase 1): `FloorEditor` (`Scripts/World/FloorEditor.gd`,
   Node2D child of RoomWorld, group `floor_editor`) is the third mode —
-  PLAY / BUILD (`construction_mode`) / CREATION. F enters from Build
-  Mode and returns to it; Q (catalog toggle in Build Mode) and Escape
-  also return to Build Mode. Leaving Build Mode exits.
+  PLAY / BUILD (`construction_mode`) / CREATION / ADMINISTRATION.
+  Q cycles Normal -> Build -> Creation -> Administration -> Normal
+  (owned by FloorEditor's `_unhandled_input`, gated by
+  `_mode_cycle_blocked` — combat + open panels/chat/editors);
+  F remains a Build <-> Creation shortcut, E enters Administration
+  from Creation (alias for Q) and is the Build-Mode catalog key
+  (`CatalogPanel.CATALOG_KEY`), and Escape always returns to Normal
+  from any mode (editor sub-panels consume the first Escape to close
+  themselves). In Administration, F steps back to Creation only;
+  Q/Escape go straight to Normal. Leaving Build Mode exits.
   While active: player movement and BlockPlacementController input are
   blocked via `FloorEditor.any_active()`, neighborhood hiding/de-emphasis
   are suspended so every room shows, and a blueprint pass hides room

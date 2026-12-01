@@ -1,16 +1,21 @@
 # Miau Motel smoke test runner (Windows PowerShell).
 #
-# Runs every headless smoke test in Scripts/Test/ in a deterministic order
-# and exits nonzero if any test fails or is skipped.
+# Runs every headless smoke test in Scripts/Test/. Tests are
+# independent processes with per-test scratch save dirs, so they run
+# in parallel (Jobs env/param, default: CPU count capped at 8;
+# -Jobs 1 for sequential). Reporting stays in the deterministic order
+# and the script exits nonzero if any test fails or is skipped.
 #
 # Usage:
 #   .\run_tests.ps1                      # uses the default Godot path below
 #   .\run_tests.ps1 -Godot "C:\path\to\Godot_console.exe"
+#   .\run_tests.ps1 -Jobs 4
 #   $env:GODOT = "C:\path\to\Godot_console.exe"; .\run_tests.ps1
 
 param(
     [string]$Godot = $(if ($env:GODOT) { $env:GODOT } else { "C:\Users\Mauro\Downloads\Godot_v4.7.2-stable_win64.exe\Godot_v4.7.2-stable_win64_console.exe" }),
-    [string]$Filter = ""
+    [string]$Filter = "",
+    [int]$Jobs = $(if ($env:JOBS) { [int]$env:JOBS } else { [Math]::Min(8, [Environment]::ProcessorCount) })
 )
 
 $ErrorActionPreference = "Continue"
@@ -81,22 +86,95 @@ if (-not (Test-Path $Godot)) {
     exit 2
 }
 
+if ($Jobs -lt 1) { $Jobs = 1 }
+if ($Jobs -gt 8) { $Jobs = 8 }
+
+# Pre-compute which tests exist; missing scripts are reported in order later.
+$pending = @{}
+foreach ($test in $Tests) {
+    $pending[$test] = Test-Path (Join-Path $ProjectRoot "Scripts\Test\$test.gd")
+}
+
+$resultsDir = Join-Path $env:TEMP ("miau_tests_" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $resultsDir -Force | Out-Null
+$procs = @{}   # test -> @{ Proc; Out; Err } (still running)
+$reaped = @{}  # test -> same hashtable + Code, once finished
+$queue = New-Object System.Collections.Queue
+foreach ($test in $Tests) { $queue.Enqueue($test) }
+
+try {
+    while ($queue.Count -gt 0 -or $procs.Count -gt 0) {
+        while ($queue.Count -gt 0 -and $procs.Count -lt $Jobs) {
+            $test = $queue.Dequeue()
+            if (-not $pending[$test]) { continue }
+            $outFile = Join-Path $resultsDir "$test.out"
+            $errFile = Join-Path $resultsDir "$test.err"
+            $codeFile = Join-Path $resultsDir "$test.code"
+            # A cmd wrapper records the real exit code — Process.ExitCode is
+            # unreliable for Start-Process children on some PS 5.1 hosts.
+            $cmdFile = Join-Path $resultsDir "$test.cmd"
+            $cmdText = '@echo off' + "`r`n" +
+                '"' + $Godot + '" --headless --path "' + $ProjectRoot + '" -s res://Scripts/Test/' + $test + '.gd > "' + $outFile + '" 2> "' + $errFile + '"' + "`r`n" +
+                '> "' + $codeFile + '" echo %ERRORLEVEL%' + "`r`n"
+            [System.IO.File]::WriteAllText($cmdFile, $cmdText)
+            $proc = Start-Process -FilePath "cmd.exe" `
+                -ArgumentList "/d","/s","/c","`"$cmdFile`"" `
+                -NoNewWindow -PassThru
+            $procs[$test] = @{ Proc = $proc; Out = $outFile; Err = $errFile; CodeFile = $codeFile }
+        }
+        $finished = $null
+        foreach ($key in @($procs.Keys)) {
+            try {
+                if ($procs[$key].Proc.HasExited) { $finished = $key; break }
+            } catch { }
+        }
+        if ($null -eq $finished) {
+            Start-Sleep -Milliseconds 100
+        } else {
+            # The .cmd wrapper writes the exit code file just before cmd exits;
+            # HasExited means cmd is gone, so the file is final.
+            $running = $procs[$finished]
+            $procs.Remove($finished)
+            $running.Code = $null
+            if (Test-Path $running.CodeFile) {
+                $raw = (Get-Content $running.CodeFile -Raw -ErrorAction SilentlyContinue)
+                $parsed = 0
+                if ([int]::TryParse(($raw -replace "\s", ""), [ref]$parsed)) { $running.Code = $parsed }
+            }
+            $reaped[$finished] = $running
+        }
+    }
+} finally {
+    # Anything still running (shouldn't happen) gets killed.
+    foreach ($key in @($procs.Keys)) {
+        try { if (-not $procs[$key].Proc.HasExited) { $procs[$key].Proc.Kill() } } catch { }
+    }
+}
+
 $failed = @()
 $ran = 0
 foreach ($test in $Tests) {
-    $script = "res://Scripts/Test/$test.gd"
-    if (-not (Test-Path (Join-Path $ProjectRoot "Scripts\Test\$test.gd"))) {
+    if (-not $pending[$test]) {
         Write-Host ("{0,-32} SKIPPED (script missing)" -f $test)
         $failed += "$test (missing)"
         continue
     }
     $ran++
-    $output = & $Godot --headless --path $ProjectRoot -s $script 2>&1 | Out-String
+    if (-not $reaped.ContainsKey($test)) {
+        Write-Host ("{0,-32} FAIL: runner error (no result)" -f $test)
+        $failed += $test
+        continue
+    }
+    $r = $reaped[$test]
+    $output = ""
+    if (Test-Path $r.Out) { $output += (Get-Content $r.Out -Raw -ErrorAction SilentlyContinue) }
+    if (Test-Path $r.Err) { $output += "`n" + (Get-Content $r.Err -Raw -ErrorAction SilentlyContinue) }
+    $exitCode = if ($null -eq $r.Code) { -1 } else { $r.Code }
     $marker = [regex]::Match($output, "[A-Z_]+_SMOKE: (OK|FAILED[^\r\n]*)")
-    if ($LASTEXITCODE -eq 0 -and $marker.Success -and $marker.Groups[1].Value -eq "OK") {
+    if ($exitCode -eq 0 -and $marker.Success -and $marker.Groups[1].Value -eq "OK") {
         Write-Host ("{0,-32} OK" -f $test)
     } else {
-        $reason = if ($marker.Success) { $marker.Groups[1].Value } else { "no SMOKE marker (exit $LASTEXITCODE)" }
+        $reason = if ($marker.Success) { $marker.Groups[1].Value } else { "no SMOKE marker (exit $exitCode)" }
         Write-Host ("{0,-32} FAIL: {1}" -f $test, $reason)
         $failed += $test
         # Surface script errors for debugging.
@@ -104,6 +182,8 @@ foreach ($test in $Tests) {
         foreach ($line in $errors) { Write-Host "    $($line.Trim())" }
     }
 }
+
+Remove-Item -Recurse -Force $resultsDir -ErrorAction SilentlyContinue
 
 Write-Host ""
 if ($failed.Count -eq 0 -and $ran -eq $Tests.Count) {

@@ -7,6 +7,7 @@ extends SceneTree
 ## directions, and world input stays blocked while the panel is open.
 
 const SCRATCH_SELECTION := "user://smoke_avatar_selection.json"
+const SCRATCH_SAVES := "user://smoke_avatar_ui_saves"
 
 var _frames := 0
 var _stage := 0
@@ -19,8 +20,23 @@ func _initialize() -> void:
 	AvatarCatalog.selection_path = SCRATCH_SELECTION
 	DirAccess.remove_absolute(SCRATCH_SELECTION)
 	AvatarCatalog.refresh()
+	# WorldBootstrap.save_game() runs on _exit_tree — keep it off the
+	# real save dir (and deterministic for parallel test runs).
+	RoomSaveSystem.save_dir = SCRATCH_SAVES + "/rooms"
+	FloorSaveSystem.save_root = SCRATCH_SAVES + "/floors"
+	_remove_dir_contents(SCRATCH_SAVES)
 	_world = load("res://Scenes/World/WorldBootstrap.tscn").instantiate()
 	root.add_child(_world)
+
+func _remove_dir_contents(path: String) -> void:
+	var dir := DirAccess.open(path)
+	if dir == null:
+		return
+	for file_name in dir.get_files():
+		dir.remove(file_name)
+	for sub in dir.get_directories():
+		_remove_dir_contents(path.path_join(sub))
+		DirAccess.remove_absolute(path.path_join(sub))
 
 func _process(_delta: float) -> bool:
 	_frames += 1
@@ -105,8 +121,9 @@ func _run_checks() -> void:
 	var pos_before := player.grid_position
 	player.request_move(Vector2i(1, 0))
 	_expect(player.grid_position == pos_before and not player._is_moving, "player moved while panel open")
-	_controller._unhandled_input(_key(KEY_E))
-	_expect(not _controller.construction_mode, "E toggled build mode while avatar panel open")
+	var editor := _world.room_world.get_node_or_null("FloorEditor") as FloorEditor
+	editor._unhandled_input(_key(KEY_Q))
+	_expect(not _controller.construction_mode, "Q entered build mode while avatar panel open")
 
 	# --- Equip cat/gray through its variant button ---
 	var gray_button := _variant_button_for("cat/gray")

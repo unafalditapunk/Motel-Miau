@@ -10,7 +10,7 @@ const ITEM_SIZE := Vector2(44.0, 44.0)
 ## Q toggles the catalog while Build Mode is active. Creation Mode
 ## reserves Q for exiting the editor, so the key is only intercepted
 ## when creation mode is not active (toggle() guards too).
-const CATALOG_KEY := KEY_Q
+const CATALOG_KEY := KEY_E
 
 var building_selector: BuildingSelector
 var catalog_open := false:
@@ -45,8 +45,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	var key_event := event as InputEventKey
 	if not key_event.pressed or key_event.echo:
 		return
-	# Only Build Mode owns Q; in Play Mode and Creation Mode the key is
-	# left alone so FloorEditor/FloorPanel shortcuts keep working.
+	# Only Build Mode owns E (the catalog key); in Play Mode and
+	# Creation/Administration Mode the key belongs to FloorEditor
+	# (admin enemy-cells tool) and combat interact.
 	if key_event.physical_keycode == CATALOG_KEY \
 			and _construction_mode_active() and not _creation_mode_active():
 		toggle()

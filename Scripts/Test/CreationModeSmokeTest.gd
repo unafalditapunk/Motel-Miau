@@ -1,7 +1,9 @@
 extends SceneTree
 
-## Smoke test for Creation Mode (FloorEditor): Q enters/exits from Build
-## Mode, Escape returns to Build, player movement and building input are
+## Smoke test for Creation Mode (FloorEditor): Q cycles Normal ->
+## Build -> Creation -> Administration -> Normal, F shortcuts
+## Build <-> Creation, Escape always returns to Normal, player
+## movement and building input are
 ## blocked while active, the global grid tracks the cursor at any zoom,
 ## camera pan/zoom/reset work in empty space, view toggling works, a
 ## floor switch exits the editor, and leaving restores normal input.
@@ -109,15 +111,14 @@ func _run_checks() -> void:
 	_expect(not FloorEditor.any_active(self), "any_active true before entering")
 	_expect(not _camera.is_editor_active(), "camera in editor mode before entering")
 
-	# --- F/Q in Play Mode do nothing ---
+	# --- F does nothing in Play Mode; Q enters Build Mode ---
 	_editor._unhandled_input(_key(KEY_F))
 	_expect(not _editor.active, "F entered creation mode from play mode")
 	_editor._unhandled_input(_key(KEY_Q))
-	_expect(not _editor.active, "Q entered creation mode from play mode")
+	_expect(_controller.construction_mode, "Q did not enable build mode")
+	_expect(not _editor.active, "Q entered creation mode directly")
 
-	# --- E enters Build, F enters Creation ---
-	_controller._unhandled_input(_key(KEY_E))
-	_expect(_controller.construction_mode, "E did not enable build mode")
+	# --- F enters Creation from Build ---
 	var cam_pos_before_enter := _camera.global_position
 	_editor._unhandled_input(_key(KEY_F))
 	_expect(_editor.active, "F did not enter creation mode from build mode")
@@ -133,8 +134,6 @@ func _run_checks() -> void:
 	var pos_before := _player.grid_position
 	_player.request_move(Vector2i(1, 0))
 	_expect(_player.grid_position == pos_before, "player moved while editing")
-	_controller._unhandled_input(_key(KEY_E))
-	_expect(_controller.construction_mode, "E toggled build mode off while editing (input should be blocked)")
 	var catalog := _world.get_node_or_null("CatalogPanel") as CatalogPanel
 	if catalog != null:
 		catalog.open()
@@ -225,12 +224,12 @@ func _run_checks() -> void:
 	_expect(_camera.global_position.distance_to(expected_center) < 1.0, "Home did not reset camera to overview")
 	_expect(is_equal_approx(_camera.zoom.x, _camera.zoom_levels[_camera.zoom_levels.size() - 1]), "Home did not zoom out to overview")
 
-	# --- Escape returns to Build Mode ---
+	# --- Escape returns to Normal Mode (Build Mode off too) ---
 	_editor._unhandled_input(_key(KEY_ESCAPE))
 	_expect(not _editor.active, "Escape did not exit creation mode")
 	_expect(not _camera.is_editor_active(), "camera still in editor mode after exit")
 	_expect(not FloorEditor.any_active(self), "any_active true after exit")
-	_expect(_controller.construction_mode, "build mode lost after escaping creation")
+	_expect(not _controller.construction_mode, "build mode survived Escape to normal")
 	_expect(_room_world.hide_rooms_outside_neighborhood, "neighborhood hiding not restored")
 	_expect(_room_world.deemphasize_neighbors, "de-emphasis not restored")
 	var restored_room := _room_world.get_rooms()[0]
@@ -242,13 +241,14 @@ func _run_checks() -> void:
 	pos_before = _player.grid_position
 	_player.request_move(Vector2i(1, 0))
 	_expect(_player.grid_position != pos_before, "player movement still blocked after exit")
-	_controller._unhandled_input(_key(KEY_E))
-	_expect(not _controller.construction_mode, "E did not leave build mode after creation exit")
+	# Q from Normal re-enters Build Mode — input is restored.
+	_editor._unhandled_input(_key(KEY_Q))
+	_expect(_controller.construction_mode, "Q did not re-enter build mode after exit")
 
 	# --- Re-enter and switch floors: editor must exit cleanly ---
-	_controller._unhandled_input(_key(KEY_E))
-	_editor._unhandled_input(_key(KEY_F))
-	_expect(_editor.active, "F did not re-enter creation mode")
+	# Build Mode is on, so Q steps forward into Creation Mode.
+	_editor._unhandled_input(_key(KEY_Q))
+	_expect(_editor.active, "Q did not enter creation mode from build mode")
 	_expect(_world.switch_floor(&"forest"), "switch to forest failed")
 	_expect(not _editor.active, "editor still active after floor switch")
 	_expect(not _camera.is_editor_active(), "camera stuck in editor mode after floor switch")
@@ -417,15 +417,15 @@ func _run_checks() -> void:
 	var layout_after := FloorSaveSystem.load_layout(&"forest")
 	_expect((layout_after.get("rooms", []) as Array).size() == 9, "layout.json still lists deleted room")
 
-	# Esc cancels an in-progress drag instead of exiting.
+	# RMB cancels an in-progress drag without exiting.
 	_editor.cursor_override = Vector2i(-30, -30)
 	_editor.cursor_override_valid = true
 	_editor._process(0.0)
 	_editor._unhandled_input(_mouse(MOUSE_BUTTON_LEFT, true))
 	_expect(_editor._dragging, "second drag did not start")
-	_editor._unhandled_input(_key(KEY_ESCAPE))
-	_expect(not _editor._dragging, "Escape did not cancel the drag")
-	_expect(_editor.active, "Escape exited creation mode while dragging")
+	_editor._unhandled_input(_mouse(MOUSE_BUTTON_RIGHT, true))
+	_expect(not _editor._dragging, "RMB did not cancel the drag")
+	_expect(_editor.active, "RMB exited creation mode while dragging")
 	_editor.cursor_override_valid = false
 
 	# Tool toggle off: LMB no longer starts a selection.
@@ -436,8 +436,10 @@ func _run_checks() -> void:
 	_editor._unhandled_input(_key(KEY_C))
 	_expect(_editor.tool == FloorEditor.Tool.CREATE_ROOM, "C did not re-enable the tool")
 
-	_editor._unhandled_input(_key(KEY_F))
-	_expect(not _editor.active, "F did not exit creation mode on forest")
+	# Escape exits Creation Mode all the way to Normal.
+	_editor._unhandled_input(_key(KEY_ESCAPE))
+	_expect(not _editor.active, "Escape did not exit creation mode on forest")
+	_expect(not _controller.construction_mode, "build mode survived Escape to normal")
 
 	# --- Empty floor: grid/editor still functions with zero rooms ---
 	var empty := Floor.new()

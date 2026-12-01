@@ -16,7 +16,6 @@ const EPSILON := 0.001
 			return
 		construction_mode = value
 		construction_mode_changed.emit(value)
-@export var toggle_key := KEY_E
 @export var rotate_key := KEY_R
 @export var flip_key := KEY_T
 @export var building_selector: BuildingSelector:
@@ -74,10 +73,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		var key_event := event as InputEventKey
 		if not key_event.pressed or key_event.echo:
 			return
-		if key_event.keycode == toggle_key:
-			construction_mode = not construction_mode
-			get_viewport().set_input_as_handled()
-			return
+		# Build Mode entry/exit lives on Q (FloorEditor owns the
+		# Normal -> Build -> Creation -> Administration cycle) and
+		# E is the Build-Mode catalog key — no toggle key here.
 		if key_event.keycode == rotate_key:
 			_rotate_selection()
 			get_viewport().set_input_as_handled()

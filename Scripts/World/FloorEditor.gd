@@ -12,11 +12,12 @@ extends Node2D
 ## ROOMS (editor hidden, rooms shown normally with neighborhood
 ## emphasis suspended so every room is visible).
 ##
-## Mode flow: E toggles Build Mode (BlockPlacementController); F enters
-## Creation Mode from Build Mode and returns to it; Q (catalog) and
-## Escape also return to Build Mode. E inside Creation Mode enters
-## Administration Mode (battle start cells); Q/F/Esc there returns to
-## Creation Mode. Leaving Build Mode exits Creation Mode entirely.
+## Mode flow: Q cycles Normal -> Build Mode (BlockPlacementController
+## construction_mode) -> Creation Mode -> Administration Mode ->
+## Normal; F is a Build <-> Creation shortcut and E still enters
+## Administration from Creation. Escape always returns to Normal
+## (Build Mode included); inside Administration, F steps back to
+## Creation only. Leaving Build Mode exits Creation Mode entirely.
 ## Player movement and object placement are blocked via
 ## FloorEditor.any_active() checks in Player and
 ## BlockPlacementController.
@@ -696,13 +697,25 @@ func _unhandled_input(event: InputEvent) -> void:
 				_handle_editor_key(key_event.physical_keycode)
 	elif event is InputEventKey:
 		var key_event := event as InputEventKey
-		# F enters Creation Mode only from Build Mode; Q is the catalog
-		# toggle there and Play Mode has no creation shortcut.
+		# Q cycles Normal -> Build -> Creation -> Administration ->
+		# Normal and Esc returns to Normal from Build Mode; F remains
+		# the Build -> Creation shortcut. Play Mode has no creation
+		# shortcut and combat owns the keyboard.
 		if key_event.pressed and not key_event.echo \
-				and key_event.physical_keycode == KEY_F and _construction_mode_active() \
-				and not CombatManager.any_active(get_tree()):
-			enter()
-			get_viewport().set_input_as_handled()
+				and not _mode_cycle_blocked():
+			var keycode := key_event.physical_keycode
+			if keycode == KEY_F and _construction_mode_active():
+				enter()
+				get_viewport().set_input_as_handled()
+			elif keycode == KEY_Q:
+				if _construction_mode_active():
+					enter()
+				else:
+					_set_build_mode(true)
+				get_viewport().set_input_as_handled()
+			elif keycode == KEY_ESCAPE and _construction_mode_active():
+				_set_build_mode(false)
+				get_viewport().set_input_as_handled()
 
 func _handle_editor_key(keycode: Key) -> void:
 	# The room inspector owns the keyboard while open; Escape closes it.
@@ -735,16 +748,18 @@ func _handle_editor_key(keycode: Key) -> void:
 		_handle_admin_key(keycode)
 		return
 	match keycode:
-		KEY_Q, KEY_F:
+		KEY_Q, KEY_E:
+			# Q (or E) enters Administration Mode from Creation Mode;
+			# inside it E is the enemy-cells tool (handled by
+			# _handle_admin_key).
+			_enter_admin_mode()
+			get_viewport().set_input_as_handled()
+		KEY_F:
 			exit()
 			get_viewport().set_input_as_handled()
 		KEY_ESCAPE:
-			# First Escape cancels an in-progress drag; with nothing
-			# pending it leaves Creation Mode for Build Mode.
-			if _dragging:
-				_dragging = false
-			else:
-				exit()
+			# Escape leaves every mode at once — back to Normal.
+			_exit_to_normal()
 			get_viewport().set_input_as_handled()
 		KEY_V:
 			_dragging = false
@@ -762,11 +777,6 @@ func _handle_editor_key(keycode: Key) -> void:
 			get_viewport().set_input_as_handled()
 		PORTAL_TOOL_KEY:
 			_toggle_portal_tool()
-			get_viewport().set_input_as_handled()
-		KEY_E:
-			# E enters Administration Mode from Creation Mode; inside
-			# it E is the enemy-cells tool (handled by _handle_admin_key).
-			_enter_admin_mode()
 			get_viewport().set_input_as_handled()
 		KEY_BACKSPACE:
 			# Undo the last committed section of the pending shape.
@@ -950,6 +960,32 @@ func _construction_mode_active() -> bool:
 	var controller := get_tree().get_first_node_in_group(&"block_placement_controller") as BlockPlacementController
 	return controller != null and controller.construction_mode
 
+## Real modal blockers for the Q/Esc mode cycle — the same set
+## BlockPlacementController used to guard its build toggle, plus
+## combat. Panels/chat/editors own the keyboard while open.
+func _mode_cycle_blocked() -> bool:
+	var tree := get_tree()
+	return CombatManager.any_active(tree) \
+		or FloorPanel.any_open(tree) or AvatarPanel.any_open(tree) \
+		or DisciplinePanel.any_open(tree) or DebugChat.any_open(tree) \
+		or TransitionOverlay.any_active(tree)
+
+## Toggles Build Mode (construction_mode) from the Q/Esc cycle.
+## Disabling it also exits Creation/Administration via
+## _on_construction_mode_changed.
+func _set_build_mode(enabled: bool) -> void:
+	var controller := get_tree().get_first_node_in_group(&"block_placement_controller") as BlockPlacementController
+	if controller != null:
+		controller.construction_mode = enabled
+
+## Leaves every mode at once: Administration -> Creation -> Build ->
+## Normal. construction_mode=false fires the signal that calls
+## exit(); the explicit calls cover fixtures without a controller.
+func _exit_to_normal() -> void:
+	_exit_admin_mode()
+	_set_build_mode(false)
+	exit()
+
 func _catalog_panel() -> CatalogPanel:
 	var world := get_tree().get_first_node_in_group(&"world") as WorldBootstrap
 	if world == null:
@@ -1035,7 +1071,7 @@ func _toggle_portal_tool() -> void:
 ## Entering Administration Mode keeps Creation Mode active but swaps
 ## the blueprint for the plain room view plus two battle-start tools:
 ## H marks ally cells, E marks enemy cells (room-local, persisted on
-## the FloorRoomSpec). Q/F/Esc return to normal Creation Mode.
+## the FloorRoomSpec). Q/Esc return to Normal Mode, F to Creation.
 func _enter_admin_mode() -> void:
 	if admin_active:
 		return
@@ -1050,7 +1086,7 @@ func _enter_admin_mode() -> void:
 	_close_portal_panel()
 	_close_enemy_panel()
 	_apply_view_visibility()
-	_set_notice("Administration Mode — [H] ally cells  [E] enemy cells  [R] enemies  [Q/F/Esc] back")
+	_set_notice("Administration Mode — [H] ally cells  [E] enemy cells  [R] enemies  [Q/Esc] normal  [F] creation")
 
 func _exit_admin_mode() -> void:
 	if not admin_active:
@@ -1082,7 +1118,12 @@ func _handle_admin_key(keycode: Key) -> void:
 		RESET_VIEW_KEY:
 			_focus_overview()
 			get_viewport().set_input_as_handled()
-		KEY_Q, KEY_F, KEY_ESCAPE:
+		KEY_Q, KEY_ESCAPE:
+			# Q cycles Administration -> Normal; Escape always means
+			# Normal. F steps back to Creation Mode only.
+			_exit_to_normal()
+			get_viewport().set_input_as_handled()
+		KEY_F:
 			_exit_admin_mode()
 			get_viewport().set_input_as_handled()
 
@@ -1941,7 +1982,7 @@ func _update_hud() -> void:
 		return
 	var lines: Array[String] = []
 	if admin_active:
-		lines.append("ADMINISTRATION MODE  [V] %s view  [H] ally cells  [E] enemy cells  [R] enemies  [B] overview  [Q/F/Esc] creation" % (
+		lines.append("ADMINISTRATION MODE  [V] %s view  [H] ally cells  [E] enemy cells  [R] enemies  [B] overview  [F] creation  [Q/Esc] normal" % (
 			"blueprint" if admin_blueprint else "rooms"))
 		if tool == Tool.BATTLE_ALLY:
 			lines.append("[H] ally tool  LMB: %s ally start cell" % _battle_cell_action(FloorManager.BATTLE_TEAM_ALLY))
@@ -1950,18 +1991,18 @@ func _update_hud() -> void:
 		else:
 			lines.append("[H] ally start cells  [E] enemy start cells — battles pick a random marked cell per side")
 	else:
-		lines.append("CREATION MODE  [V] %s view  [E] administration  [Q/F/Esc] build  [B] overview  [MMB-drag/WASD] pan" % (
+		lines.append("CREATION MODE  [V] %s view  [Q/E] administration  [F] build  [Esc] normal  [B] overview  [MMB-drag/WASD] pan" % (
 			"grid" if view_mode == ViewMode.GRID else "rooms"))
 	if not admin_active:
 		if tool == Tool.CREATE_ROOM:
-			lines.append("[C] select tool  LMB drag: add section  [X] confirm  [Bksp] undo  RMB/Esc: cancel")
+			lines.append("[C] select tool  LMB drag: add section  [X] confirm  [Bksp] undo  RMB: cancel")
 			var rect := _selection_rect()
 			if rect.has_area():
 				var section_count := _pending_sections.size() + (1 if _dragging else 0)
 				lines.append("Shape: %d section(s), bounds %dx%d at (%d, %d)" % [
 					section_count, rect.size.x, rect.size.y, rect.position.x, rect.position.y])
 				if not _dragging and not _panel_is_open():
-					lines.append("Press [X] to place it, RMB/Esc to cancel")
+					lines.append("Press [X] to place it, RMB to cancel")
 		elif tool == Tool.SPAWN:
 			var spawns := _active_spawn_cells()
 			lines.append("[G] spawn tool  LMB: %s spawn  (%d/%d placed)" % [
@@ -1977,7 +2018,7 @@ func _update_hud() -> void:
 			if hovered != null:
 				lines.append("Portal → " + _portal_dest_label(hovered.destination_floor_id))
 		else:
-			lines.append("[C] create room tool  [G] spawn point tool  [H] floor portal tool  [E] administration")
+			lines.append("[C] create room tool  [G] spawn point tool  [H] floor portal tool  [Q/E] administration")
 	if _structural_readonly():
 		lines.append("MULTIPLAYER — edits are server-authoritative")
 		if _struct_pending > 0:

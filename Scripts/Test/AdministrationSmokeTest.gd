@@ -87,8 +87,9 @@ func _click_cell(cell: Vector2i) -> void:
 	_editor.cursor_override_valid = false
 
 func _enter_creation() -> void:
-	_controller._unhandled_input(_key(KEY_E))
-	_editor._unhandled_input(_key(KEY_F))
+	# Q cycles Normal -> Build -> Creation.
+	_editor._unhandled_input(_key(KEY_Q))
+	_editor._unhandled_input(_key(KEY_Q))
 
 func _player_room() -> Room:
 	return _world.player.room
@@ -114,8 +115,8 @@ func _run_checks() -> void:
 	# --- Build -> Creation -> Administration ---
 	_enter_creation()
 	_expect(_editor.active, "creation mode did not activate")
-	_editor._unhandled_input(_key(KEY_E))
-	_expect(_editor.admin_active, "E did not enter administration mode")
+	_editor._unhandled_input(_key(KEY_Q))
+	_expect(_editor.admin_active, "Q did not enter administration mode")
 	_expect(_editor.visible, "editor overlay hidden in administration mode")
 	# Rooms must stay visible (no blueprint hiding) in admin mode.
 	var room_child: CanvasItem = null
@@ -318,31 +319,26 @@ func _run_checks() -> void:
 			and crawler.max_hp == EnemyCatalog.hp(EnemyCatalog.CRAWLER),
 		"crawler fields wrong: %s" % str(crawler))
 
-	# --- Q returns to normal Creation Mode, then exits it entirely ---
+	# --- Q in admin mode returns all the way to Normal ---
 	_editor._unhandled_input(_key(KEY_Q))
 	_expect(not _editor.admin_active, "Q did not leave administration mode")
-	_expect(_editor.active, "Q exited creation mode entirely")
-	_expect(_editor.tool == FloorEditor.Tool.NONE, "tool survived admin exit")
-	_editor._unhandled_input(_key(KEY_Q))
 	_expect(not _editor.active, "Q did not exit creation mode")
-	# Build Mode (construction_mode) is still ON here — hostile rooms
-	# must aggro anyway; only real modals block the auto-start.
-	_expect(_controller.construction_mode,
-		"construction mode unexpectedly off")
+	_expect(not _controller.construction_mode,
+		"Q did not leave build mode for normal mode")
+	_expect(_editor.tool == FloorEditor.Tool.NONE, "tool survived admin exit")
 	# Hostile auto-start is entry-only: this visit was already
 	# evaluated (the spec turned hostile mid-visit), so simulate a
 	# fresh entry by clearing the room tracker — hostile spec + live
-	# foes inside -> auto encounter, no E.
+	# foes inside -> auto encounter, no E. Normal mode has no modal
+	# blockers, so the trigger fires immediately.
 	combat._last_player_room = null
 	combat._hostile_pending_room = null
 	combat._update_hostile_trigger()
 	_expect(combat.session != null \
 			and combat.session.state == CombatSession.State.ACTIVE,
 		"hostile room did not auto-start combat")
-	# The battle closes Build Mode; CombatManager.any_active is the
-	# lock every mode/panel checks to refuse entry during the fight.
-	_expect(not _controller.construction_mode,
-		"battle did not close build mode")
+	# CombatManager.any_active is the lock every mode/panel checks to
+	# refuse entry during the fight.
 	_expect(CombatManager.any_active(self),
 		"any_active lock missing during combat")
 

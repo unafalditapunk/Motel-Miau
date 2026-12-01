@@ -44,8 +44,9 @@ func _process(_delta: float) -> bool:
 	var pos_after := _world.player.grid_position
 	_world.player.request_move(Vector2i(1, 0))
 	_expect(_world.player.grid_position != pos_after, "player movement still blocked after panel closed")
-	_controller._unhandled_input(_key(KEY_E))
-	_expect(_controller.construction_mode, "E key did not toggle after panel closed")
+	var editor := _world.room_world.get_node_or_null("FloorEditor") as FloorEditor
+	editor._unhandled_input(_key(KEY_Q))
+	_expect(_controller.construction_mode, "Q did not enable build mode after panel closed")
 	_controller.construction_mode = false
 	_report()
 	quit()
@@ -123,12 +124,14 @@ func _run_checks() -> void:
 	var pos_before := player.grid_position
 	player.request_move(Vector2i(1, 0))
 	_expect(player.grid_position == pos_before and not player._is_moving, "player moved while panel open")
+	var editor := _world.room_world.get_node_or_null("FloorEditor") as FloorEditor
 	_controller.construction_mode = true
-	_controller._unhandled_input(_key(KEY_E))
-	_expect(_controller.construction_mode, "E key did not toggle while panel open (should be blocked)")
+	editor._unhandled_input(_key(KEY_Q))
+	_expect(_controller.construction_mode and not editor.active,
+		"Q advanced modes while panel open (should be blocked)")
 	_controller.construction_mode = false
-	_controller._unhandled_input(_key(KEY_E))
-	_expect(not _controller.construction_mode, "E key toggled construction mode while panel open")
+	editor._unhandled_input(_key(KEY_Q))
+	_expect(not _controller.construction_mode, "Q entered build mode while panel open")
 
 	# --- F3 still works while the panel is open ---
 	_debug_hud._unhandled_input(_key(KEY_F3))

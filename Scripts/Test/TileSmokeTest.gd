@@ -1,5 +1,7 @@
 extends SceneTree
 
+const SCRATCH_SAVES := "user://smoke_tile_saves"
+
 var _frames := 0
 var _failures: Array[String] = []
 var _world: WorldBootstrap
@@ -8,8 +10,23 @@ var _controller: BlockPlacementController
 var _tile_def: TileDefinition
 
 func _initialize() -> void:
+	# WorldBootstrap.save_game() runs on _exit_tree — keep it off the
+	# real save dir (and deterministic for parallel test runs).
+	RoomSaveSystem.save_dir = SCRATCH_SAVES + "/rooms"
+	FloorSaveSystem.save_root = SCRATCH_SAVES + "/floors"
+	_remove_dir_contents(SCRATCH_SAVES)
 	_world = load("res://Scenes/World/WorldBootstrap.tscn").instantiate()
 	root.add_child(_world)
+
+func _remove_dir_contents(path: String) -> void:
+	var dir := DirAccess.open(path)
+	if dir == null:
+		return
+	for file_name in dir.get_files():
+		dir.remove(file_name)
+	for sub in dir.get_directories():
+		_remove_dir_contents(path.path_join(sub))
+		DirAccess.remove_absolute(path.path_join(sub))
 
 func _process(_delta: float) -> bool:
 	_frames += 1

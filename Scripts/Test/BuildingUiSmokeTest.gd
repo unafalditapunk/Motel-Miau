@@ -1,5 +1,7 @@
 extends SceneTree
 
+const SCRATCH_SAVES := "user://smoke_building_ui_saves"
+
 var _frames := 0
 var _failures: Array[String] = []
 var _world: WorldBootstrap
@@ -9,6 +11,11 @@ var _controller: BlockPlacementController
 var _selector: BuildingSelector
 
 func _initialize() -> void:
+	# WorldBootstrap.save_game() runs on _exit_tree — keep it off the
+	# real save dir (and deterministic for parallel test runs).
+	RoomSaveSystem.save_dir = SCRATCH_SAVES + "/rooms"
+	FloorSaveSystem.save_root = SCRATCH_SAVES + "/floors"
+	_remove_dir_contents(SCRATCH_SAVES)
 	_world = load("res://Scenes/World/WorldBootstrap.tscn").instantiate()
 	root.add_child(_world)
 	_toolbar = _world.get_node_or_null("BuildingToolbar") as BuildingToolbar
@@ -24,6 +31,16 @@ func _process(_delta: float) -> bool:
 	_report()
 	quit()
 	return true
+
+func _remove_dir_contents(path: String) -> void:
+	var dir := DirAccess.open(path)
+	if dir == null:
+		return
+	for file_name in dir.get_files():
+		dir.remove(file_name)
+	for sub in dir.get_directories():
+		_remove_dir_contents(path.path_join(sub))
+		DirAccess.remove_absolute(path.path_join(sub))
 
 func _expect(condition: bool, message: String) -> void:
 	if not condition:
@@ -43,9 +60,9 @@ func _key(keycode: Key) -> InputEventKey:
 	return event
 
 func _toggle_catalog() -> void:
-	# Q toggles the catalog while Build Mode is active (CatalogPanel
+	# E toggles the catalog while Build Mode is active (CatalogPanel
 	# handles the key itself, gated on construction mode).
-	_catalog._unhandled_input(_key(KEY_Q))
+	_catalog._unhandled_input(_key(KEY_E))
 
 func _run_checks() -> void:
 	_expect(_toolbar != null, "BuildingToolbar node missing from World")
@@ -61,15 +78,15 @@ func _run_checks() -> void:
 
 	_expect(not _catalog.is_open(), "catalog should start closed")
 	_toggle_catalog()
-	_expect(not _catalog.is_open(), "Q opened the catalog in normal mode")
+	_expect(not _catalog.is_open(), "E opened the catalog in normal mode")
 
 	_expect(not _toolbar._strip.visible, "toolbar should be hidden in normal mode")
 	_toolbar._on_build_pressed()
 	_expect(_toolbar._strip.visible, "toolbar should be visible in construction mode")
 	_toggle_catalog()
-	_expect(_catalog.is_open(), "Q did not open the catalog in construction mode")
+	_expect(_catalog.is_open(), "E did not open the catalog in construction mode")
 	_toggle_catalog()
-	_expect(not _catalog.is_open(), "Q did not close the catalog")
+	_expect(not _catalog.is_open(), "E did not close the catalog")
 
 	_catalog.open()
 	_toolbar._on_normal_pressed()

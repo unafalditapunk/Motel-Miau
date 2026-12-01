@@ -568,11 +568,11 @@ func _test_editor() -> void:
 		return
 	_expect(_fm.switch_floor(&"pt_a"), "editor stage switch to pt_a failed")
 
-	# Enter Build then Creation Mode.
-	_controller._unhandled_input(_key(KEY_E))
-	_expect(_controller.construction_mode, "E did not enable build mode")
-	_editor._unhandled_input(_key(KEY_F))
-	_expect(_editor.active, "F did not enter creation mode")
+	# Enter Build then Creation Mode via the Q cycle.
+	_editor._unhandled_input(_key(KEY_Q))
+	_expect(_controller.construction_mode, "Q did not enable build mode")
+	_editor._unhandled_input(_key(KEY_Q))
+	_expect(_editor.active, "Q did not enter creation mode")
 
 	# H toggles the portal tool; another tool exits it.
 	_editor._unhandled_input(_key(KEY_H))
@@ -642,9 +642,10 @@ func _test_editor() -> void:
 		"portal refused on spawn-point cell")
 	_editor._unhandled_input(_key(KEY_ESCAPE))
 
-	# Exit cleanly.
+	# Exit cleanly — Escape returns to Normal Mode.
 	_editor._unhandled_input(_key(KEY_ESCAPE))
 	_expect(not _editor.active, "editor did not exit")
+	_expect(not _controller.construction_mode, "build mode survived Escape to normal")
 
 func _report() -> void:
 	if _failures.is_empty():

@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # Miau Motel smoke test runner (Linux/macOS/Git Bash).
 #
-# Runs every headless smoke test in Scripts/Test/ in a deterministic order
-# and exits nonzero if any test fails or is skipped.
+# Runs every headless smoke test in Scripts/Test/. Tests are
+# independent processes with per-test scratch save dirs, so they run
+# in parallel (JOBS env, default: CPU count capped at 8; JOBS=1 for
+# sequential). Reporting stays in the deterministic TESTS order and
+# the script exits nonzero if any test fails or is skipped.
 #
 # Usage:
 #   ./run_tests.sh
 #   GODOT=/path/to/godot ./run_tests.sh
+#   JOBS=4 ./run_tests.sh
 #   ./run_tests.sh RoomWorld        # run only tests matching a substring
 
 set -u
@@ -14,6 +18,10 @@ set -u
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GODOT="${GODOT:-godot}"
 FILTER="${1:-}"
+JOBS="${JOBS:-$(nproc 2>/dev/null || echo 4)}"
+case "$JOBS" in ''|*[!0-9]*) JOBS=4;; esac
+[ "$JOBS" -lt 1 ] && JOBS=1
+[ "$JOBS" -gt 8 ] && JOBS=8
 
 TESTS=(
     PrototypeSmokeTest
@@ -84,23 +92,44 @@ if ! command -v "$GODOT" >/dev/null 2>&1 && [ ! -x "$GODOT" ]; then
     exit 2
 fi
 
+RESULTS_DIR="$(mktemp -d)"
+trap 'rm -rf "$RESULTS_DIR"' EXIT
+
+run_one() {
+    local test="$1"
+    local out="$RESULTS_DIR/$test.out"
+    local code_file="$RESULTS_DIR/$test.code"
+    local script="res://Scripts/Test/$test.gd"
+    if [ ! -f "$PROJECT_ROOT/Scripts/Test/$test.gd" ]; then
+        echo "SKIPPED (script missing)" > "$out"
+        echo 97 > "$code_file"
+        return
+    fi
+    "$GODOT" --headless --path "$PROJECT_ROOT" -s "$script" > "$out" 2>&1
+    echo $? > "$code_file"
+}
+export -f run_one
+export GODOT PROJECT_ROOT RESULTS_DIR
+
+printf '%s\n' "${TESTS[@]}" | xargs -P "$JOBS" -I{} bash -c 'run_one "$@"' _ {}
+
 FAILED=()
 RAN=0
 TOTAL=${#TESTS[@]}
 for test in "${TESTS[@]}"; do
-    script="res://Scripts/Test/$test.gd"
-    if [ ! -f "$PROJECT_ROOT/Scripts/Test/$test.gd" ]; then
+    local_out="$RESULTS_DIR/$test.out"
+    code=$(cat "$RESULTS_DIR/$test.code" 2>/dev/null || echo 1)
+    RAN=$((RAN + 1))
+    output=$(cat "$local_out" 2>/dev/null)
+    if [ "$code" = "97" ]; then
         printf '%-32s SKIPPED (script missing)\n' "$test"
         FAILED+=("$test (missing)")
         continue
     fi
-    RAN=$((RAN + 1))
-    output=$("$GODOT" --headless --path "$PROJECT_ROOT" -s "$script" 2>&1)
-    code=$?
     marker=$(printf '%s\n' "$output" | grep -oE '[A-Z_]+_SMOKE: (OK|FAILED[^[:space:]]*)' | head -1)
     case "$marker" in
         *": OK")
-            if [ $code -eq 0 ]; then
+            if [ "$code" -eq 0 ]; then
                 printf '%-32s OK\n' "$test"
                 continue
             fi
