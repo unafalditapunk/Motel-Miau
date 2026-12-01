@@ -256,6 +256,38 @@ Turn-based combat lives in `Scripts/Combat/`:
   for pathless moves. Player HP
   exists only on the Combatant — there is no death/respawn; defeat
   just ends the encounter ("prototype mercy").
+- Victory chest: a player-team VICTORY in `_on_encounter_ended`
+  drops a `VictoryChest` (Scripts/Combat, world-space child of
+  `vfx`) onto the cell the player faces — falling back to the
+  player's own cell when the faced cell fails footprint/can_stand
+  checks. Art is `Assets/UI/Sprites/chest/frame_000-008.png`:
+  frame 000 AND 008 are both the closed chest, middle frames play
+  the open once, then the sprite HOLDS the last frame. The fall is
+  the literal battle-intro drop: `CombatVfx.play_drop_in` (64px
+  above, 0.32s QUAD/EASE_IN arc + landing dust puff — it gained an
+  optional `on_land` Callable), then a landing squash before the
+  open clip plays at 10fps. While `is_held()` the E-keycap prompt
+  (`CombatUI._prompt`) floats above it instead of any enemy prompt
+  — hidden during an active session. E is consumed by
+  `CombatManager._unhandled_input` via `chest.press_e()` (collect =
+  fade/scale poof then queue_free; mid-animation presses are
+  swallowed so E can never leak into `try_interact`). Only one
+  chest exists at a time: every encounter end clears it first, so
+  defeat/draw/cancel never leave one and a second victory replaces
+  it; `_on_floor_switched` also clears it. The chest is NOT part
+  of the session — it survives teardown until collected or the
+  floor changes. Two extra rules: (a) the drop is DEFERRED —
+  `_on_encounter_ended` snapshots foes still `death_pending` before
+  teardown and `_update_chest_drop_wait` (per-frame) drops the chest
+  only once every one has freed itself, so it never appears mid
+  death-clip (a live session postpones the drop; the next encounter
+  end clears the wait list); (b) the chest CELL is solid —
+  `VictoryChest.setup` registers a refcounted runtime blocker via
+  `BlockLayer.add_dynamic_blocker` (local cell, `_dynamic_blockers`
+  — never serialized), which `can_actor_occupy` refuses at every
+  elevation, so the player can't walk through or over it; the
+  blocker releases in `_exit_tree`, covering collect/floor-switch/
+  teardown cleanup automatically.
 - Floor switches force-end any active encounter and despawn every
   enemy NODE, but the in-memory enemy roster
   (`CombatManager._enemy_roster`: floor_id → room_coordinates →

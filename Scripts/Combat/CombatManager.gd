@@ -183,6 +183,13 @@ var _nearest_foe_cell := Vector2i.ZERO
 var _layout_version := 0
 var _foe_sig := ""
 var _foe_sig_version := -1
+## Post-victory loot chest (world space, child of vfx). Lives until
+## the player presses E on it or a floor switch clears it — it is
+## NOT part of the combat session, so it survives teardown.
+var _victory_chest: VictoryChest = null
+## Foes still playing their death clip when the encounter ended —
+## the chest drop waits until every one has freed itself.
+var _chest_wait_foes: Array = []
 ## Live-enemy roster — in-memory persistence across floor switches.
 ## floor_id -> {"floor_ref": Floor, "rooms": {room_coords -> {
 ##   "seeded": {enemy_id: int},   # initial-population spawns consumed
@@ -274,6 +281,7 @@ func _process(delta: float) -> void:
 	_update_move_hover()
 	_update_wander(delta)
 	_update_enemy_spawns(delta)
+	_update_chest_drop_wait()
 	_update_hostile_trigger()
 	_update_enemy_room_visuals()
 	_tick_turn_timer(delta)
@@ -291,6 +299,14 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if key_event.physical_keycode == INTERACT_KEY \
 			or key_event.keycode == INTERACT_KEY:
+		# A shown victory chest consumes E itself — collect when
+		# held, swallow mid-animation — and must never leak into
+		# combat interact logic.
+		if _victory_chest != null and is_instance_valid(_victory_chest):
+			if not key_event.echo:
+				_victory_chest.press_e()
+				get_viewport().set_input_as_handled()
+			return
 		if not key_event.echo and try_interact():
 			get_viewport().set_input_as_handled()
 		return
@@ -333,6 +349,15 @@ static func _combat_step_direction(keycode: Key) -> Vector2i:
 
 func _update_prompt() -> void:
 	if ui == null:
+		return
+	# A shown chest owns the E prompt — it floats above the chest
+	# instead of any nearby enemy.
+	if session == null and _victory_chest != null \
+			and is_instance_valid(_victory_chest) \
+			and _victory_chest.is_held():
+		var chest_pos := get_viewport().get_canvas_transform() \
+			* _victory_chest.prompt_anchor()
+		ui.set_prompt(chest_pos, true)
 		return
 	var foe := _nearest_enemy_in_room()
 	if foe == null:
@@ -850,9 +875,28 @@ func _on_encounter_ended(_state: int, end_reason: int, winning_team: StringName)
 		text = "Draw."
 	elif end_reason == CombatSession.EndReason.CANCELLED:
 		text = "You slip away."
+	# Snapshot foes still playing their death clip BEFORE teardown —
+	# they queue_free themselves when it ends, and the victory chest
+	# waits for the LAST one so it never drops mid-animation.
+	var dying: Array = []
+	var player_won := end_reason == CombatSession.EndReason.VICTORY \
+		and winning_team == PLAYER_TEAM
+	if player_won:
+		for foe in _combat_enemies:
+			if is_instance_valid(foe) and foe.death_pending:
+				dying.append(foe)
 	# Prototype mercy rule: defeat never locks the player — there is
 	# no death/respawn system yet, the fight simply ends.
 	_teardown_session()
+	# Only a player victory drops a chest; defeat/draw/cancel and a
+	# second victory while one is shown just clear/replace it.
+	_clear_victory_chest()
+	_chest_wait_foes.clear()
+	if player_won:
+		if dying.is_empty():
+			_drop_victory_chest()
+		else:
+			_chest_wait_foes = dying
 	if ui != null:
 		ui.show_result(text)
 		ui.set_prompt(Vector2.ZERO, false)
@@ -902,6 +946,80 @@ func _teardown_session() -> void:
 	_foe_sig_version = -1
 	if ui != null:
 		ui.target_mode = CombatUI.TargetMode.IDLE
+
+## Drops the victory chest on the cell the player faces (falling
+## back to the player's own cell when that cell can't hold it).
+## World-space child of vfx — positions are canvas coords, the same
+## space _cell_canvas_pos produces, but computed through the room
+## probe grid since combat_grid is already torn down.
+func _drop_victory_chest() -> void:
+	_clear_victory_chest()
+	if player == null or not is_instance_valid(player) or player.room == null:
+		return
+	if vfx == null:
+		return
+	var room := player.room
+	var probe := _room_grid_for(room)
+	var cell := _player_world_cell()
+	# Prefer the faced cell, then the other cardinals (same order as
+	# summon_enemy_in_front) so the chest lands beside the player —
+	# the player's own cell is the last resort so it never covers
+	# them.
+	var front := player.facing_direction
+	var dirs: Array[Vector2i] = [front, Vector2i(-front.y, front.x),
+		Vector2i(front.y, -front.x), -front]
+	for dir in dirs:
+		var cand := cell + dir
+		var cand_local := room.local_cell_coordinates(cand)
+		if cand_local.x < 0 or cand_local.y < 0 \
+				or cand_local.x >= room.size.x or cand_local.y >= room.size.y:
+			continue
+		if not room.has_footprint_cell(cand_local):
+			continue
+		if not probe.can_stand(cand, 2.0):
+			continue
+		cell = cand
+		break
+	var chest := VictoryChest.new()
+	chest.name = "VictoryChest"
+	_victory_chest = chest
+	vfx.add_child(chest)
+	var elev := probe.stand_elevation_at(cell)
+	# Anchor at the cell diamond's BOTTOM vertex (tile_height/2 below
+	# center) so the chest rests on the cell like floor furniture,
+	# not floating at its middle.
+	var pos := room.grid.grid_to_screen_position(Vector2(cell), elev) \
+		+ Vector2(0.0, room.grid.tile_height * 0.5)
+	var local := room.local_cell_coordinates(cell)
+	chest.setup(pos, room.block_layer, local)
+	# Depth-sort like a 1x1 furniture block on its cell: the chest
+	# only draws over the player when it truly stands in front,
+	# instead of a flat z_index painting it on top everywhere.
+	if room.block_layer != null:
+		chest.z_index = clampi(
+			room.block_layer.depth_for_cell(local, elev), -4096, 4096)
+
+## Drops the pending victory chest once every foe that was still
+## playing its death clip has freed itself. If a new encounter is
+## running the wait simply holds — the next encounter end clears the
+## list anyway.
+func _update_chest_drop_wait() -> void:
+	if _chest_wait_foes.is_empty():
+		return
+	if session != null:
+		return
+	for foe in _chest_wait_foes:
+		if is_instance_valid(foe):
+			return
+	_chest_wait_foes.clear()
+	_drop_victory_chest()
+
+func _clear_victory_chest() -> void:
+	_chest_wait_foes.clear()
+	if _victory_chest != null:
+		if is_instance_valid(_victory_chest):
+			_victory_chest.queue_free()
+		_victory_chest = null
 
 # ------------------------------------------------------------------
 # Ambient wander (prototype enemy, Normal Mode only)
@@ -2588,4 +2706,5 @@ func _on_floor_switched(floor_def: Floor) -> void:
 	_enemy_layout_version += 1
 	_nearest_foe = null
 	_nearest_foe_version = -1
+	_clear_victory_chest()
 	_restore_roster(floor_def)

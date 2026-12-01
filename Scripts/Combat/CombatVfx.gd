@@ -279,7 +279,7 @@ func play_death_wisp(pos: Vector2) -> void:
 ## Battle intro: the combatant sprite drops from above its cell onto
 ## the ground, with a small dust puff on landing. Cosmetic only — the
 ## logical cell was already committed by place_at/place_at_world.
-func play_drop_in(actor: Node2D) -> void:
+func play_drop_in(actor: Node2D, on_land: Callable = Callable()) -> void:
 	if actor == null or not is_instance_valid(actor):
 		return
 	var ground := actor.position
@@ -292,7 +292,9 @@ func play_drop_in(actor: Node2D) -> void:
 		.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 	tween.tween_callback(func() -> void:
 		_spawn_sprite_pulse("soft", ground,
-			Color(0.85, 0.8, 0.7, 0.6), 1.2, 0.35))
+			Color(0.85, 0.8, 0.7, 0.6), 1.2, 0.35)
+		if on_land.is_valid():
+			on_land.call())
 
 ## Kills an in-flight drop tween so a walk/move animation can own the
 ## actor's position. Called by CombatManager on combatant_moved.

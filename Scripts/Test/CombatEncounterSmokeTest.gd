@@ -342,6 +342,16 @@ func _test_attack_and_victory() -> void:
 	_expect(not CombatManager.any_active(self), "any_active should clear")
 	_expect(not _player._world_ui_blocked(), "exploration input should return")
 	_expect(not _manager.ui.is_combat_visible(), "combat panel should hide")
+	# Victory schedules the chest drop — deferred while the foe's
+	# death clip still plays, so either the chest already exists or
+	# the wait list holds the dying foe.
+	var chest := _manager._victory_chest
+	_expect(chest != null or not _manager._chest_wait_foes.is_empty(),
+		"victory should spawn or schedule the loot chest")
+	_expect(chest == null or chest.get_parent() == _manager.vfx,
+		"chest should be a world-space child of CombatVfx")
+	if chest != null:
+		_expect(chest.press_e(), "E on a shown chest must be consumed")
 
 # ------------------------------------------------------------------
 # Defeat + cleanup
@@ -370,6 +380,12 @@ func _test_defeat_and_cleanup() -> void:
 		"enemy win should be VICTORY for the enemy team")
 	_expect(_manager.session == null and _manager.enemy == null,
 		"defeat should tear down the encounter")
+	# Defeat never drops a chest — and clears any leftover one or
+	# pending death-anim wait.
+	_expect(_manager._victory_chest == null,
+		"defeat must not leave a victory chest")
+	_expect(_manager._chest_wait_foes.is_empty(),
+		"defeat must cancel a pending chest drop")
 	_expect(not CombatManager.any_active(self), "any_active should clear after defeat")
 	_expect(not _player._world_ui_blocked(), "input should be restored after defeat")
 

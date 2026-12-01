@@ -21,6 +21,10 @@ var room: Room
 
 var blocks: Array[Block] = []
 var _occupancy := {}
+## Runtime-only cell blockers (victory chest, etc.) — local cell ->
+## refcount. Never serialized: they exist only while the node that
+## registered them is alive, so saves stay clean.
+var _dynamic_blockers := {}
 
 func _ready() -> void:
 	if grid == null:
@@ -238,7 +242,28 @@ func is_supported_elevation(cell: Vector2i, elevation: float) -> bool:
 			return true
 	return false
 
+## Registers a runtime obstacle on a LOCAL cell — movement, combat
+## pathing, and placement queries all refuse it at any elevation.
+## Refcounted so overlapping blockers stay blocked until the last
+## owner releases. Pair every add with remove_dynamic_blocker.
+func add_dynamic_blocker(cell: Vector2i) -> void:
+	_dynamic_blockers[cell] = int(_dynamic_blockers.get(cell, 0)) + 1
+	content_changed.emit()
+
+func remove_dynamic_blocker(cell: Vector2i) -> void:
+	var count := int(_dynamic_blockers.get(cell, 0)) - 1
+	if count <= 0:
+		_dynamic_blockers.erase(cell)
+	else:
+		_dynamic_blockers[cell] = count
+	content_changed.emit()
+
+func is_dynamically_blocked(cell: Vector2i) -> bool:
+	return int(_dynamic_blockers.get(cell, 0)) > 0
+
 func can_actor_occupy(cell: Vector2i, elevation: float, height: float) -> bool:
+	if int(_dynamic_blockers.get(cell, 0)) > 0:
+		return false
 	for interval in get_solid_intervals(cell):
 		if _intervals_overlap(elevation, elevation + height, interval.x, interval.y):
 			return false
