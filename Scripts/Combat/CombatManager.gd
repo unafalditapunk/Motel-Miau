@@ -77,6 +77,14 @@ var _spawn_countdown := SPAWN_INTERVAL
 ## Player's room on the previous frame — hostile-room auto-start
 ## fires on the transition into a hostile spec.
 var _last_player_room: Room = null
+## Room entered but not yet evaluated: player.room flips to the
+## destination BEFORE the transition slide finishes, so the entry
+## check may have to wait a frame for the encounter guards (mid-move,
+## modal). While set, _update_hostile_trigger retries each frame;
+## once the check resolves (battle started, or the room proved
+## peaceful/empty) it clears and the visit is protected — enemies
+## spawning mid-visit never auto-aggro. Re-entering sets it again.
+var _hostile_pending_room: Room = null
 
 var player: Player
 ## Every spawned enemy node, in spawn order. `enemy` below stays as
@@ -1320,8 +1328,10 @@ static func _foe_catalog_id(foe: CombatEnemy) -> StringName:
 	return foe.enemy_id if foe.enemy_id != &"" else EnemyCatalog.SLIME
 
 ## Spawns one catalog enemy at a random standable cell of the room
-## and arms wandering like the prototype spawn. A drop inside the
-## player's current hostile room aggros immediately.
+## and arms wandering like the prototype spawn. A drop into the
+## player's room does NOT aggro — hostile auto-start is entry-only
+## (see _update_hostile_trigger); a still-pending entry evaluation
+## retries on its own next frame.
 func _spawn_director_enemy(room: Room, enemy_id: StringName) -> CombatEnemy:
 	var local := _pick_spawn_cell(room)
 	if local.x < 0:
@@ -1331,8 +1341,6 @@ func _spawn_director_enemy(room: Room, enemy_id: StringName) -> CombatEnemy:
 		return null
 	wander_enabled = true
 	_wander_cooldown = randf_range(WANDER_MIN_DELAY, WANDER_MAX_DELAY)
-	if player != null and is_instance_valid(player) and player.room == room:
-		_check_hostile_room(room)
 	return foe
 
 ## Set of world cells occupied by live enemies, as a Dictionary for
@@ -1382,24 +1390,39 @@ func _pick_spawn_cell(room: Room) -> Vector2i:
 		return Vector2i(-1, -1)
 	return candidates[randi() % candidates.size()]
 
-## Hostile-room watcher, run every frame. player.room flips to the
-## destination BEFORE the transition slide finishes, so entry alone
-## isn't enough — the check re-runs each frame while the current
-## room could still aggro (hostile spec + live foes inside), which
-## also covers foes spawned mid-visit and transient guards clearing
-## (slide landing, modal closing). _check_hostile_room's own guards
-## make steady-state calls cheap no-ops; peaceful rooms cost one
-## spec lookup per room change only.
+## Hostile-room watcher, run every frame. Auto-start is ENTRY-ONLY:
+## the check runs once per room visit, evaluated against the live
+## enemies standing inside at that moment. A room with no foes (or a
+## peaceful spec) evaluates immediately and the visit stays protected
+## — director spawns landing mid-visit do NOT aggro. A room whose
+## foes ARE present but whose guards are still blocked (transition
+## slide, modal, session) stays pending and retries each frame, so
+## the encounter still fires on the first eligible frame of that
+## visit. Leaving and re-entering re-evaluates from scratch.
 func _update_hostile_trigger() -> void:
 	if player == null or not is_instance_valid(player):
 		_last_player_room = null
+		_hostile_pending_room = null
 		return
 	var room := player.room
 	if room == null:
 		_last_player_room = null
+		_hostile_pending_room = null
 		return
-	if room != _last_player_room or _hostile_room_has_trigger(room):
-		_check_hostile_room(room)
+	if room != _last_player_room:
+		# New visit — entry evaluation pending until it can resolve.
+		_hostile_pending_room = room
+	elif _hostile_pending_room != room:
+		# Same room, already evaluated this visit — nothing to do.
+		_last_player_room = room
+		return
+	if _hostile_pending_room == room:
+		if not _hostile_room_has_trigger(room):
+			# Peaceful spec or no live foes at entry — protected.
+			_hostile_pending_room = null
+		elif _check_hostile_room(room):
+			_hostile_pending_room = null
+		# Trigger present but guards blocked: stay pending, retry.
 	_last_player_room = room
 
 ## Static half of the hostile check: the active floor's spec is
@@ -1416,8 +1439,8 @@ func _hostile_room_has_trigger(room: Room) -> bool:
 ## Auto-encounter check for one room: hostile spec + live enemies
 ## inside, then the usual encounter guards (no session, no modal,
 ## single-player, player not mid-move). Distance to the foe is NOT
-## required — stepping into the room is the trigger. Also called by
-## the spawn director when a foe drops into the player's room.
+## required — stepping into the room is the trigger. Called only by
+## _update_hostile_trigger's per-visit entry evaluation.
 func _check_hostile_room(room: Room) -> bool:
 	if room == null or not _hostile_room_has_trigger(room):
 		return false
@@ -2747,6 +2770,7 @@ func _on_floor_switched(floor_def: Floor) -> void:
 	_foe_combatants.clear()
 	_room_grids.clear()
 	_pending_spawns.clear()
+	_hostile_pending_room = null
 	_room_foes_cache.clear()
 	_room_foes_dirty = true
 	_enemy_layout_version += 1

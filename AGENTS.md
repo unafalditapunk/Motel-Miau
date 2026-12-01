@@ -38,7 +38,7 @@ CombatSessionSmokeTest, CombatEncounterSmokeTest,
 MutantCursedSmokeTest, CombatHotbarSmokeTest, DebugChatSmokeTest,
 EnemyWanderSmokeTest, TileVariantSmokeTest, AmbientLightSmokeTest,
 CombatVfxSmokeTest, AdministrationSmokeTest,
-MultiEnemyCombatSmokeTest, EnemyRosterSmokeTest.
+MultiEnemyCombatSmokeTest, EnemyRosterSmokeTest, HostileSpawnSmokeTest.
 Each prints `<NAME>_SMOKE: OK`. Tests that touch the filesystem redirect
 `RoomSaveSystem.save_dir`/`FloorSaveSystem.save_root` to a
 `user://smoke_*` scratch dir so they never write to the real saves.
@@ -1048,10 +1048,14 @@ time), so a multi-room wave never stacks every spawn's cost on one
   `foe_sig` rebuilds only when `_layout_version` moves (enemy
   moves/defeats); `set_room_deemphasis`/`foe.visible` early-out when
   unchanged. `FloorRoomSpec.hostile` + live foes + player inside
-  = auto encounter: `_update_hostile_trigger` re-checks the player's
-  room every frame (entry transitions flip `player.room` before the
-  slide ends, and mid-visit spawns must aggro too) through
-  `_check_hostile_room` → `start_hostile_encounter`, which shares
+  = auto encounter, ENTRY-ONLY: `_update_hostile_trigger` evaluates
+  once per room visit — a peaceful/empty entry resolves immediately
+  and mid-visit director spawns never aggro, while an entry whose
+  foes are present but whose guards are still blocked (transition
+  slide, modal) stays pending in `_hostile_pending_room` and retries
+  each frame until the encounter can start. Leaving and re-entering
+  re-evaluates; `_on_floor_switched` clears the pending room.
+  `_check_hostile_room` → `start_hostile_encounter` shares
   `_begin_encounter` with `start_encounter` but skips the
   INTERACT_RANGE check. Encounter guards still apply (no session,
   not mid-move, MP off) except that hostile auto-start ignores

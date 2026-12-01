@@ -329,7 +329,12 @@ func _run_checks() -> void:
 	# must aggro anyway; only real modals block the auto-start.
 	_expect(_controller.construction_mode,
 		"construction mode unexpectedly off")
-	# Hostile spec + live foes + player inside -> auto encounter, no E.
+	# Hostile auto-start is entry-only: this visit was already
+	# evaluated (the spec turned hostile mid-visit), so simulate a
+	# fresh entry by clearing the room tracker — hostile spec + live
+	# foes inside -> auto encounter, no E.
+	combat._last_player_room = null
+	combat._hostile_pending_room = null
 	combat._update_hostile_trigger()
 	_expect(combat.session != null \
 			and combat.session.state == CombatSession.State.ACTIVE,
