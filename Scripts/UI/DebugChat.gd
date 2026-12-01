@@ -260,16 +260,24 @@ func _apply_tab_match() -> void:
 # ------------------------------------------------------------------
 
 func _build_ui() -> void:
-	_root = Control.new()
+	# PanelContainer so the chat sits on the shared 9-patch chrome;
+	# height grew 32 -> 40px to fit the wooden frame + padding.
+	_root = PanelContainer.new()
 	_root.name = "DebugChatRoot"
 	_root.anchor_left = 0.0
 	_root.anchor_right = 0.0
 	_root.anchor_top = 1.0
 	_root.anchor_bottom = 1.0
 	_root.offset_left = 8.0
-	_root.offset_top = -80.0
-	_root.offset_right = 8.0 + INPUT_WIDTH
+	_root.offset_top = -88.0
+	# +8 width: the 9-patch content padding eats into the old 320px
+	# input area, so the root grows to keep the LineEdit its size.
+	_root.offset_right = 16.0 + INPUT_WIDTH
 	_root.offset_bottom = -48.0
+	var panel_style := PixelUi.panel_9patch_style(
+		PixelUi.PANEL_9PATCH_MARGIN, 4.0)
+	_root.add_theme_stylebox_override(&"panel", panel_style)
+	PixelUi.nearest(_root)
 	add_child(_root)
 
 	var box := VBoxContainer.new()

@@ -387,6 +387,28 @@ Turn-based combat lives in `Scripts/Combat/`:
   world input via `DebugChat.any_open` (checked by Player,
   BlockPlacementController, and CombatManager._modal_open).
 
+## UI panels
+
+`PixelUi.panel_9patch_style(margin, content_pad)` is the STANDARD
+panel chrome: a StyleBoxTexture over
+`Assets/UI/Sprites/panels/panel_magic_wood_9patch.png` (48x48, corner
+ornament ~10px — the helper uses margin 12 so no ornament pixel
+stretches). Texture is loaded once into a static cache; when the PNG
+is missing it falls back to the old `make_panel_stylebox` StyleBoxFlat
+so nothing breaks headless. `content_pad` defaults to margin+4; pass
+an explicit value (CombatUI uses 6) for compact panels tuned to the
+old padding. **`PixelUi.style_panel()` itself now applies the
+9-patch** (content pad 6, NEAREST filtering, flat fallback honoring
+custom bg/border) — so every PanelContainer styled through it
+(FloorEditor admin panels, FloorPanel root + floor rows, AvatarPanel,
+DisciplinePanel, CatalogPanel, BuildingToolbar/construction) gets the
+wood chrome automatically. DebugChat's `_root` is a PanelContainer
+using `panel_9patch_style` directly (it previously had no chrome).
+Deliberately NOT migrated: StyleBoxFlat buttons and slot chrome,
+LineEdit normal/focus states, DisciplinePanel's per-row unlock-tint
+styles, and DebugHud's translucent debug overlay. The hotbar
+`toolbar.png` strip is a TextureRect, not a panel — unchanged.
+
 ## UI fonts
 
 Two OPTIONAL pixel fonts live in `Assets/UI/Fonts/` — both loaded

@@ -35,6 +35,10 @@ func _process(_delta: float) -> void:
 		building_selector = _find_building_selector()
 	if catalog_panel == null:
 		catalog_panel = _find_catalog_panel()
+	# Creation/Administration Mode keeps construction_mode true but
+	# owns the screen — no signal fires on editor enter/exit, so the
+	# strip's visibility is re-evaluated every frame.
+	_sync_visibility()
 
 func setup(controller: BlockPlacementController, selector: BuildingSelector, world_ref: WorldBootstrap, catalog: CatalogPanel) -> void:
 	placement_controller = controller
@@ -125,8 +129,15 @@ func _on_mode_changed(_enabled: bool) -> void:
 	_sync_visibility()
 
 func _sync_visibility() -> void:
-	if _strip != null:
-		_strip.visible = placement_controller != null and placement_controller.construction_mode
+	if _strip == null:
+		return
+	# Build Mode only: Creation Mode and its Administration Mode
+	# sub-state keep construction_mode == true (exiting returns to
+	# Build Mode) but own the whole screen, so the bar hides while
+	# FloorEditor is active — same guard CatalogPanel uses.
+	_strip.visible = placement_controller != null \
+		and placement_controller.construction_mode \
+		and not FloorEditor.any_active(get_tree())
 
 func _sync_mode_buttons() -> void:
 	if _normal_button == null or _build_button == null:

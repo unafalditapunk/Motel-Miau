@@ -74,7 +74,55 @@ static func make_panel_stylebox(bg := PANEL_BG, border := PANEL_BORDER, border_w
 	return style
 
 static func style_panel(container: PanelContainer, bg := PANEL_BG, border := PANEL_BORDER) -> void:
-	container.add_theme_stylebox_override(&"panel", make_panel_stylebox(bg, border))
+	# The magic-wood 9-patch is the default panel chrome; the flat
+	# stylebox survives only as the missing-art fallback (and keeps
+	# honoring custom bg/border there — the texture can't be tinted).
+	# Content padding stays at the old 6px so existing layouts don't
+	# shift.
+	var style := panel_9patch_style(PANEL_9PATCH_MARGIN, 6.0)
+	if style is StyleBoxTexture:
+		container.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		container.add_theme_stylebox_override(&"panel", style)
+	else:
+		container.add_theme_stylebox_override(&"panel", make_panel_stylebox(bg, border))
+
+# ------------------------------------------------------------------
+# 9-patch panel texture — the standard for future panels.
+# ------------------------------------------------------------------
+const PANEL_9PATCH_TEX := "res://Assets/UI/Sprites/panels/panel_magic_wood_9patch.png"
+## Corner ornament on the 48x48 source measures ~10px (flat interior
+## starts ~6px in, corner detail reaches ~10px); 12 leaves a 2px
+## flat buffer so no ornament pixel ever lands in the stretch zone.
+const PANEL_9PATCH_MARGIN := 12.0
+static var _panel_9patch_tex: Texture2D = null
+static var _panel_9patch_scanned := false
+
+## Shared 9-patch panel StyleBox. Returns a StyleBox (StyleBoxTexture
+## when the PNG exists, StyleBoxFlat fallback when it doesn't) so
+## headless/missing-art runs keep the old flat panel instead of
+## breaking. Default content margins are margin+4 (a little inner
+## padding so text never touches the wooden frame); pass content_pad
+## >= 0 to pin an exact padding — compact panels tuned for the old
+## 6px flat stylebox should pass 6.0.
+static func panel_9patch_style(margin := PANEL_9PATCH_MARGIN,
+		content_pad := -1.0) -> StyleBox:
+	if not _panel_9patch_scanned:
+		_panel_9patch_scanned = true
+		_panel_9patch_tex = load(PANEL_9PATCH_TEX) as Texture2D
+	if _panel_9patch_tex == null:
+		return make_panel_stylebox()
+	var style := StyleBoxTexture.new()
+	style.texture = _panel_9patch_tex
+	style.texture_margin_left = margin
+	style.texture_margin_right = margin
+	style.texture_margin_top = margin
+	style.texture_margin_bottom = margin
+	var content := content_pad if content_pad >= 0.0 else margin + 4.0
+	style.content_margin_left = content
+	style.content_margin_right = content
+	style.content_margin_top = content
+	style.content_margin_bottom = content
+	return style
 
 static func style_button(button: Button, small_font := false) -> void:
 	button.add_theme_stylebox_override(&"normal", make_button_stylebox(BUTTON_BG, BUTTON_BORDER))

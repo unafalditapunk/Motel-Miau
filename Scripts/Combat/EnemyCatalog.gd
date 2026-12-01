@@ -60,6 +60,7 @@ const ENEMIES := {
 		"hp": 6,
 		"attack_range": 2,
 		"attack_damage": 1,
+		"move_budget": 2,
 		"ai": &"support",
 		"heal_amount": 2,
 		"heal_every": 2,

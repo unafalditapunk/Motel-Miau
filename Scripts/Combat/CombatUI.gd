@@ -186,7 +186,11 @@ func _build() -> void:
 	_panel.offset_bottom = 84.0
 	_panel.grow_horizontal = Control.GROW_DIRECTION_END
 	_panel.grow_vertical = Control.GROW_DIRECTION_END
-	PixelUi.style_panel(_panel)
+	# 9-patch chrome; content padding pinned to the old StyleBoxFlat
+	# 6px — the helper's margin+4 default is too deep for this box.
+	_panel.add_theme_stylebox_override(&"panel",
+		PixelUi.panel_9patch_style(PixelUi.PANEL_9PATCH_MARGIN, 6.0))
+	PixelUi.nearest(_panel)
 	_panel.visible = false
 	add_child(_panel)
 
@@ -807,8 +811,11 @@ func _slot_tooltip_text(ability_id: StringName) -> String:
 func _slot_tooltip_node(ability_id: StringName) -> Control:
 	var def := AbilityCatalog.ability(ability_id)
 	var panel := PanelContainer.new()
+	# 9-patch chrome; content padding pinned to the old 6px (the
+	# fixed 180px desc wrap + 196px min width were tuned for it).
 	panel.add_theme_stylebox_override(&"panel",
-		PixelUi.make_panel_stylebox(Color(0.08, 0.08, 0.13, 0.96)))
+		PixelUi.panel_9patch_style(PixelUi.PANEL_9PATCH_MARGIN, 6.0))
+	PixelUi.nearest(panel)
 	# Fixed wrap width: the description autowraps inside ~180px of
 	# text area so the box stays a compact rectangle at any viewport
 	# height instead of stretching with the window.
