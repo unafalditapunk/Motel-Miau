@@ -223,7 +223,24 @@ Turn-based combat lives in `Scripts/Combat/`:
   along the +16,+8 iso step, amber tint, shadow copies, one rising
   tween for the whole group) above the player's head at
   `TurnCountdown.HEAD_LIFT`; a negative cost shows the plus symbol
-  for future refunds. Hope
+  for future refunds. All position-writing tweens (lunge, flinch,
+  battle-intro drop) share two per-actor registries in CombatVfx —
+  `_pos_fx` {tween, origin} and `_drop_tweens` {tween, ground} —
+  resolved through `_rest_origin()`, which kills the in-flight
+  tween, ERASES the entry (a killed tween never emits `finished`,
+  so an un-erased entry survives forever and its stale cell gets
+  returned to a later battle's drop-in — the "teleports to the
+  last battle's cell" bug), and returns the stored resting spot so
+  overlapping or
+  interrupted effects can never bake a displaced position in (that
+  was the per-attack sprite drift). `_watch_actor()` hooks each
+  actor's `tree_exited` to erase BOTH registries: bound-node tweens
+  die silently on free (no `finished` signal), and since Godot
+  recycles instance ids a stale entry would otherwise hand the next
+  actor's `_rest_origin` a position from a dead actor's room — the
+  "attack animation plays in another room" bug. `cancel_drop()`/
+  `cancel_flinch()` (called on `combatant_moved`) kill the
+  registered tween so a walk owns the position uncontested. Hope
   heals are caught in `_on_turn_changed` by diffing `_prev_player_hp`
   → green "+N". `WorldCamera.add_shake(amount)` drives a decaying
   `offset` jitter rewritten every _process frame; `_hit_stop` dips
@@ -266,15 +283,22 @@ Turn-based combat lives in `Scripts/Combat/`:
   the literal battle-intro drop: `CombatVfx.play_drop_in` (64px
   above, 0.32s QUAD/EASE_IN arc + landing dust puff — it gained an
   optional `on_land` Callable), then a landing squash before the
-  open clip plays at 10fps. While `is_held()` the E-keycap prompt
-  (`CombatUI._prompt`) floats above it instead of any enemy prompt
-  — hidden during an active session. E is consumed by
-  `CombatManager._unhandled_input` via `chest.press_e()` (collect =
-  fade/scale poof then queue_free; mid-animation presses are
-  swallowed so E can never leak into `try_interact`). Only one
+  open clip plays at 10fps. While `is_held()` the chest is an E
+  interactable on the SAME rules as an enemy
+  (`_chest_interact_distance`: no session, player not moving, no
+  modal, Chebyshev distance ≤ `INTERACT_RANGE` from
+  `_victory_chest_cell`) — the E-keycap prompt (`CombatUI._prompt`)
+  floats above it, and when chest and foe are both valid the
+  CLOSEST one wins both the prompt and the E press (ties → chest).
+  Collect = fade/scale poof then queue_free. Only one
   chest exists at a time: every encounter end clears it first, so
   defeat/draw/cancel never leave one and a second victory replaces
-  it; `_on_floor_switched` also clears it. The chest is NOT part
+  it; `_on_floor_switched` also clears it, and
+  `_update_victory_chest_room` (per-frame) despawns it the moment
+  `player.room` differs from `_victory_chest_room` — leaving the
+  room through a portal kills the chest too. A pending drop is
+  bound to `_chest_wait_room` the same way: leaving before the
+  death clips finish cancels it. The chest is NOT part
   of the session — it survives teardown until collected or the
   floor changes. Two extra rules: (a) the drop is DEFERRED —
   `_on_encounter_ended` snapshots foes still `death_pending` before
@@ -638,7 +662,13 @@ bullets below.
   `sprite_bottom_offset` remains a manual nudge on top;
   `animations/Attack|Attacked/<dir>` register one-shot
   `attack_<dir>`/`attacked_<dir>` clips (12fps, non-loop) and
-  `animations/Death/south-west` a single `death` clip (10fps) —
+  `animations/Death/south-west` a single `death` clip (10fps);
+  `animations/Winning Pose/<dir>` registers `winning_<dir>` the
+  same way but at WINNING_FPS 6 (vs ACTION_FPS 12) — CombatManager
+  calls `player.play_winning()` on a
+  player-team VICTORY — always the front `winning_south-west` clip
+  regardless of facing, returns to idle via animation_finished;
+  no-ops for avatars without the folder) —
   CombatManager's attack_resolved hook calls `player.play_attack /
   play_attacked / play_death` (face-toward-enemy first on attack);
   finished clips return to idle via animation_finished. Clips get
@@ -773,7 +803,11 @@ bullets below.
   hides via `Input.mouse_mode` and `Room._process` drops the hover
   tile while `player.mouse_hidden` is set. Any mouse motion restores
   both; leaving normal mode also restores. `_exit_tree` resets
-  MOUSE_MODE_VISIBLE as teardown safety.
+  MOUSE_MODE_VISIBLE as teardown safety. Combat counts as a second
+  hide context (`_combat_cursor_mode`): on the player's turn,
+  WASD/arrows stepping through CombatManager polls the physical keys
+  (combat movement is key-echo, not `_held_moves`) and applies the
+  same idle-hide; off-turn/enemy turns and post-combat restore it.
 - Creation Mode (Phase 1): `FloorEditor` (`Scripts/World/FloorEditor.gd`,
   Node2D child of RoomWorld, group `floor_editor`) is the third mode —
   PLAY / BUILD (`construction_mode`) / CREATION. F enters from Build

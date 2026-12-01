@@ -42,15 +42,24 @@ const DROP_SECONDS := 0.32
 
 var _add_material: CanvasItemMaterial
 ## In-flight battle-intro drop tweens keyed by actor instance id —
-## cancelled via cancel_drop() when the actor starts walking so the
-## walk animation owns the position uncontested.
+## {tween, ground} where ground is the landing position. Entries
+## MUST die with their actor: a freed foe's bound tween is killed
+## without emitting finished, and Godot recycles instance ids — a
+## stale entry would hand the NEXT actor's _rest_origin() a position
+## from a different room (the "attack anim plays in another room"
+## bug). _watch_actor() erases both registries on tree_exited.
 var _drop_tweens := {}
-## Same for target-flinch tweens — a walk starting mid-flinch
-## would fight the return tween, so cancel_flinch() kills it.
-## Entries are {tween, origin}: the pre-flinch position, reused as
-## the anchor when a second flinch interrupts the first so stacked
-## hits can't drift the node's resting position.
-var _flinch_tweens := {}
+## Per-actor position-effect registry shared by lunges AND flinches:
+## {tween, origin} where origin is the actor's resting position.
+## A new effect kills the in-flight one and re-anchors on the stored
+## origin — overlapping effects (Little Sacrifice lunging AND
+## flinching the player, or rapid re-attacks) can't bake a displaced
+## position into the resting spot, which was the per-attack drift.
+## cancel_flinch() (called on combatant_moved) kills whatever fx is
+## registered so a walk/path tween owns the position uncontested.
+var _pos_fx := {}
+## Actor ids already hooked to tree_exited cleanup.
+var _fx_watched := {}
 
 static var _tex_cache := {}
 static var _glyph_tex_cache := {}
@@ -85,16 +94,25 @@ func play_impact(pos: Vector2, color := Color(1.0, 0.85, 0.55),
 	_spawn_shards(pos, color, 8 if big else 5)
 
 ## Quick dash toward `toward` and back — reads as a strike lunge.
-## Skips silently when the actor is gone.
+## Skips silently when the actor is gone. Shares the _pos_fx origin
+## registry with flinches: a prior in-flight effect is killed and the
+## lunge re-anchors on ITS stored origin, so chained/overlapping
+## effects always return to the true resting position.
 func play_lunge(actor: Node2D, toward: Vector2, strength := 1.0) -> void:
 	if actor == null or not is_instance_valid(actor):
 		return
-	var origin := actor.position
+	var actor_id := actor.get_instance_id()
+	_watch_actor(actor)
+	var origin := _rest_origin(actor_id, actor)
+	# Snap off any residual offset before computing the dash dir.
+	actor.position = origin
 	var dir := toward - origin
 	if dir.length() < 1.0:
 		return
 	dir = dir.normalized() * 13.0 * strength
 	var tween := create_tween()
+	_pos_fx[actor_id] = {"tween": tween, "origin": origin}
+	tween.finished.connect(func() -> void: _pos_fx.erase(actor_id))
 	tween.tween_property(actor, "position", origin + dir, 0.09) \
 		.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 	tween.tween_property(actor, "position", origin, 0.14) \
@@ -188,27 +206,69 @@ func _spawn_glyph_group(keys: Array[String], pos: Vector2,
 ## directly away from `from_pos` (the attacker's canvas position)
 ## and springs back. Caller must skip while a walk tween owns the
 ## target's position — this writes `position` directly.
-func play_flinch(target: Node2D, from_pos: Vector2) -> void:
-	if target == null or not is_instance_valid(target):
-		return
-	var dir := target.position - from_pos
-	if dir.length() < 1.0:
-		return
-	# A flinch already in flight owns an offset position — kill it
-	# and re-anchor on ITS origin, not the displaced spot, or the
-	# return leg would bake the offset into the resting position.
-	var target_id := target.get_instance_id()
-	var prior: Variant = _flinch_tweens.get(target_id)
-	var origin := target.position
+## Resolves the resting position for ANY position effect (lunge,
+## flinch, drop): kills the in-flight tween on the actor — checking
+## _pos_fx first, then _drop_tweens — and returns the position it
+## stored (the true rest spot). Checking the drop registry too is
+## what keeps an attack during the battle-intro drop from capturing
+## the mid-air offset as its return point (the floating-sprite bug).
+func _rest_origin(actor_id: int, actor: Node2D) -> Vector2:
+	var prior: Variant = _pos_fx.get(actor_id)
 	if prior is Dictionary:
 		var old_tween: Variant = (prior as Dictionary).get("tween")
 		if old_tween is Tween and (old_tween as Tween).is_valid():
 			(old_tween as Tween).kill()
-		origin = (prior as Dictionary).get("origin", origin)
+		# Erase: a killed tween never emits finished, so without this
+		# the dead entry survives and a LATER _rest_origin (e.g. the
+		# next battle's drop-in) would return this stale cell — the
+		# "teleports to the last battle's cell at encounter start" bug.
+		_pos_fx.erase(actor_id)
+		return (prior as Dictionary).get("origin", actor.position)
+	var drop: Variant = _drop_tweens.get(actor_id)
+	if drop is Dictionary:
+		var drop_tween: Variant = (drop as Dictionary).get("tween")
+		if drop_tween is Tween and (drop_tween as Tween).is_valid():
+			(drop_tween as Tween).kill()
+		_drop_tweens.erase(actor_id)
+		return (drop as Dictionary).get("ground", actor.position)
+	return actor.position
+
+## Erases both position registries for an actor when it leaves the
+## tree. Bound-node tweens die silently on free — without this, a
+## recycled instance id would inherit a stale origin from a dead
+## actor in another room.
+func _watch_actor(actor: Node2D) -> void:
+	var actor_id := actor.get_instance_id()
+	if _fx_watched.has(actor_id):
+		return
+	_fx_watched[actor_id] = true
+	actor.tree_exited.connect(_on_fx_actor_exited.bind(actor_id))
+
+func _on_fx_actor_exited(actor_id: int) -> void:
+	_fx_watched.erase(actor_id)
+	for registry in [_pos_fx, _drop_tweens]:
+		var entry: Variant = registry.get(actor_id)
+		if entry is Dictionary:
+			var tween: Variant = (entry as Dictionary).get("tween")
+			if tween is Tween and (tween as Tween).is_valid():
+				(tween as Tween).kill()
+		registry.erase(actor_id)
+
+func play_flinch(target: Node2D, from_pos: Vector2) -> void:
+	if target == null or not is_instance_valid(target):
+		return
+	var target_id := target.get_instance_id()
+	_watch_actor(target)
+	var origin := _rest_origin(target_id, target)
+	var dir := origin - from_pos
+	if dir.length() < 1.0:
+		return
+	# Snap off any residual offset so the flinch starts from rest.
+	target.position = origin
 	var offset := dir.normalized() * FLINCH_DISTANCE
 	var tween := target.create_tween()
-	_flinch_tweens[target_id] = {"tween": tween, "origin": origin}
-	tween.finished.connect(func() -> void: _flinch_tweens.erase(target_id))
+	_pos_fx[target_id] = {"tween": tween, "origin": origin}
+	tween.finished.connect(func() -> void: _pos_fx.erase(target_id))
 	tween.tween_property(target, "position", origin + offset,
 		FLINCH_SECONDS * 0.4) \
 		.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
@@ -216,18 +276,19 @@ func play_flinch(target: Node2D, from_pos: Vector2) -> void:
 		FLINCH_SECONDS * 0.6) \
 		.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
-## Kills an in-flight flinch so a walk/path tween can own the
-## target's position. Called by CombatManager on combatant_moved.
+## Kills an in-flight position effect (lunge or flinch) so a
+## walk/path tween can own the target's position. Called by
+## CombatManager on combatant_moved.
 func cancel_flinch(target: Node2D) -> void:
 	if target == null or not is_instance_valid(target):
 		return
 	var target_id := target.get_instance_id()
-	var entry: Variant = _flinch_tweens.get(target_id)
+	var entry: Variant = _pos_fx.get(target_id)
 	if entry is Dictionary:
 		var tween: Variant = (entry as Dictionary).get("tween")
 		if tween is Tween and (tween as Tween).is_valid():
 			(tween as Tween).kill()
-	_flinch_tweens.erase(target_id)
+	_pos_fx.erase(target_id)
 
 ## One sign/digit glyph: dark shadow copy ~2px behind plus the
 ## tinted main sprite, both NEAREST-filtered.
@@ -282,11 +343,15 @@ func play_death_wisp(pos: Vector2) -> void:
 func play_drop_in(actor: Node2D, on_land: Callable = Callable()) -> void:
 	if actor == null or not is_instance_valid(actor):
 		return
-	var ground := actor.position
-	actor.position = ground + Vector2(0.0, -DROP_HEIGHT)
 	var actor_id := actor.get_instance_id()
+	_watch_actor(actor)
+	# _rest_origin resolves (and kills) any in-flight lunge/flinch so
+	# the drop always starts from the true resting cell — and stores
+	# that same spot as `ground` for later _rest_origin calls.
+	var ground := _rest_origin(actor_id, actor)
+	actor.position = ground + Vector2(0.0, -DROP_HEIGHT)
 	var tween := actor.create_tween()
-	_drop_tweens[actor_id] = tween
+	_drop_tweens[actor_id] = {"tween": tween, "ground": ground}
 	tween.finished.connect(func() -> void: _drop_tweens.erase(actor_id))
 	tween.tween_property(actor, "position", ground, DROP_SECONDS) \
 		.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
@@ -302,9 +367,11 @@ func cancel_drop(actor: Node2D) -> void:
 	if actor == null or not is_instance_valid(actor):
 		return
 	var actor_id := actor.get_instance_id()
-	var tween: Variant = _drop_tweens.get(actor_id)
-	if tween is Tween and (tween as Tween).is_valid():
-		(tween as Tween).kill()
+	var entry: Variant = _drop_tweens.get(actor_id)
+	if entry is Dictionary:
+		var tween: Variant = (entry as Dictionary).get("tween")
+		if tween is Tween and (tween as Tween).is_valid():
+			(tween as Tween).kill()
 	_drop_tweens.erase(actor_id)
 
 ## Ability-specific flourish on top of the generic hit feedback.

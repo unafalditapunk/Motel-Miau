@@ -187,9 +187,15 @@ var _foe_sig_version := -1
 ## the player presses E on it or a floor switch clears it — it is
 ## NOT part of the combat session, so it survives teardown.
 var _victory_chest: VictoryChest = null
+## Room the chest dropped in — leaving it despawns the chest.
+var _victory_chest_room: Room = null
+## World cell the chest sits on — feeds the INTERACT_RANGE check.
+var _victory_chest_cell := Vector2i.ZERO
 ## Foes still playing their death clip when the encounter ended —
 ## the chest drop waits until every one has freed itself.
 var _chest_wait_foes: Array = []
+## Room the pending drop belongs to — leaving it cancels the wait.
+var _chest_wait_room: Room = null
 ## Live-enemy roster — in-memory persistence across floor switches.
 ## floor_id -> {"floor_ref": Floor, "rooms": {room_coords -> {
 ##   "seeded": {enemy_id: int},   # initial-population spawns consumed
@@ -282,6 +288,7 @@ func _process(delta: float) -> void:
 	_update_wander(delta)
 	_update_enemy_spawns(delta)
 	_update_chest_drop_wait()
+	_update_victory_chest_room()
 	_update_hostile_trigger()
 	_update_enemy_room_visuals()
 	_tick_turn_timer(delta)
@@ -299,15 +306,18 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if key_event.physical_keycode == INTERACT_KEY \
 			or key_event.keycode == INTERACT_KEY:
-		# A shown victory chest consumes E itself — collect when
-		# held, swallow mid-animation — and must never leak into
-		# combat interact logic.
-		if _victory_chest != null and is_instance_valid(_victory_chest):
-			if not key_event.echo:
-				_victory_chest.press_e()
-				get_viewport().set_input_as_handled()
+		if key_event.echo:
 			return
-		if not key_event.echo and try_interact():
+		# Closest valid interactable wins — a held victory chest
+		# competes with the enemy on the same range rules, so E
+		# always triggers whatever the prompt is showing.
+		var chest_d := _chest_interact_distance()
+		var foe_d := _foe_interact_distance()
+		if chest_d >= 0 and (foe_d < 0 or chest_d <= foe_d):
+			_victory_chest.press_e()
+			get_viewport().set_input_as_handled()
+			return
+		if foe_d >= 0 and try_interact():
 			get_viewport().set_input_as_handled()
 		return
 	var keycode := key_event.physical_keycode
@@ -347,24 +357,45 @@ static func _combat_step_direction(keycode: Key) -> Vector2i:
 # Interaction (E — Enfrentar)
 # ------------------------------------------------------------------
 
+## Chebyshev distance to the victory chest when it's a valid E
+## target, or -1. Mirrors the enemy interact gates: held state, no
+## live session, player not mid-walk, no modal, within
+## INTERACT_RANGE — so the chest's E behaves exactly like a foe's.
+func _chest_interact_distance() -> int:
+	if _victory_chest == null or not is_instance_valid(_victory_chest) \
+			or not _victory_chest.is_held():
+		return -1
+	if session != null or player == null or not is_instance_valid(player) \
+			or player.room == null or player._is_moving \
+			or _blocking_modal():
+		return -1
+	var dist := CombatGrid.get_distance(_player_world_cell(),
+		_victory_chest_cell)
+	return dist if dist <= INTERACT_RANGE else -1
+
+## Chebyshev distance to the nearest foe when it's a valid E target,
+## or -1 — _can_interact supplies every gate except the distance
+## itself, which is always inside INTERACT_RANGE when it passes.
+func _foe_interact_distance() -> int:
+	var foe := _nearest_enemy_in_room()
+	if foe == null or not _can_interact():
+		return -1
+	return CombatGrid.get_distance(_player_world_cell(), foe.world_cell)
+
 func _update_prompt() -> void:
 	if ui == null:
 		return
-	# A shown chest owns the E prompt — it floats above the chest
-	# instead of any nearby enemy.
-	if session == null and _victory_chest != null \
-			and is_instance_valid(_victory_chest) \
-			and _victory_chest.is_held():
+	# When both a chest and an enemy are valid E targets, the
+	# CLOSEST one owns the prompt (ties go to the chest).
+	var chest_d := _chest_interact_distance()
+	var foe := _nearest_enemy_in_room()
+	var foe_d := _foe_interact_distance()
+	if chest_d >= 0 and (foe_d < 0 or chest_d <= foe_d):
 		var chest_pos := get_viewport().get_canvas_transform() \
 			* _victory_chest.prompt_anchor()
 		ui.set_prompt(chest_pos, true)
 		return
-	var foe := _nearest_enemy_in_room()
-	if foe == null:
-		ui.set_prompt(Vector2.ZERO, false)
-		return
-	var prompt_on := _can_interact()
-	if prompt_on:
+	if foe_d >= 0 and foe != null:
 		var screen_pos := get_viewport().get_canvas_transform() * foe.global_position
 		ui.set_prompt(screen_pos, true)
 	else:
@@ -892,11 +923,17 @@ func _on_encounter_ended(_state: int, end_reason: int, winning_team: StringName)
 	# second victory while one is shown just clear/replace it.
 	_clear_victory_chest()
 	_chest_wait_foes.clear()
+	_chest_wait_room = null
 	if player_won:
+		# Victory pose: plays once and holds — no-ops for avatars
+		# without a "Winning Pose" folder.
+		if player != null and is_instance_valid(player):
+			player.play_winning()
 		if dying.is_empty():
 			_drop_victory_chest()
 		else:
 			_chest_wait_foes = dying
+			_chest_wait_room = player.room if player != null else null
 	if ui != null:
 		ui.show_result(text)
 		ui.set_prompt(Vector2.ZERO, false)
@@ -983,6 +1020,8 @@ func _drop_victory_chest() -> void:
 	var chest := VictoryChest.new()
 	chest.name = "VictoryChest"
 	_victory_chest = chest
+	_victory_chest_room = room
+	_victory_chest_cell = cell
 	vfx.add_child(chest)
 	var elev := probe.stand_elevation_at(cell)
 	# Anchor at the cell diamond's BOTTOM vertex (tile_height/2 below
@@ -1008,14 +1047,36 @@ func _update_chest_drop_wait() -> void:
 		return
 	if session != null:
 		return
+	# Leaving the room before the death clips finish cancels the
+	# drop — the chest only exists in the room it was won in.
+	if player == null or not is_instance_valid(player) \
+			or player.room != _chest_wait_room:
+		_chest_wait_foes.clear()
+		_chest_wait_room = null
+		return
 	for foe in _chest_wait_foes:
 		if is_instance_valid(foe):
 			return
 	_chest_wait_foes.clear()
+	_chest_wait_room = null
 	_drop_victory_chest()
+
+## The chest only lives in the room it dropped in — stepping through
+## a portal to another room (same floor) despawns it, same as a
+## floor switch does.
+func _update_victory_chest_room() -> void:
+	if _victory_chest == null:
+		return
+	if player == null or not is_instance_valid(player) \
+			or not is_instance_valid(_victory_chest_room) \
+			or player.room != _victory_chest_room:
+		_clear_victory_chest()
 
 func _clear_victory_chest() -> void:
 	_chest_wait_foes.clear()
+	_chest_wait_room = null
+	_victory_chest_room = null
+	_victory_chest_cell = Vector2i.ZERO
 	if _victory_chest != null:
 		if is_instance_valid(_victory_chest):
 			_victory_chest.queue_free()

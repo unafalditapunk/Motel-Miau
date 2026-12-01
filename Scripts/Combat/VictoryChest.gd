@@ -142,6 +142,11 @@ func _on_landed() -> void:
 	if _state == State.GONE:
 		return
 	_state = State.OPEN
+	# Landing flash: burn white-hot, decay back fast.
+	_sprite.modulate = Color(2.5, 2.5, 2.5)
+	var flash := create_tween()
+	flash.tween_property(_sprite, "modulate", Color.WHITE, 0.15) \
+		.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 	# Landing squash: widen/flatten briefly, then settle.
 	_sprite.scale = Vector2(BASE_SCALE * 1.18, BASE_SCALE * 0.82)
 	var settle := create_tween()

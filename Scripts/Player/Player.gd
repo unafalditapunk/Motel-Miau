@@ -762,9 +762,20 @@ func _update_mouse_hide() -> void:
 		_last_mouse_motion_msec = now
 		_set_mouse_hidden(false)
 	var normal := _normal_cursor_mode()
-	var kb_moving := normal and not _held_moves.is_empty()
+	var combat := _combat_cursor_mode()
+	var hide_ctx := normal or combat
+	var kb_moving := false
+	if normal:
+		kb_moving = not _held_moves.is_empty()
+	elif combat:
+		# Combat steps are key-echoes through CombatManager, not
+		# _held_moves — poll the physical keys directly.
+		kb_moving = Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_A) \
+			or Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_D) \
+			or Input.is_key_pressed(KEY_UP) or Input.is_key_pressed(KEY_DOWN) \
+			or Input.is_key_pressed(KEY_LEFT) or Input.is_key_pressed(KEY_RIGHT)
 	if mouse_hidden:
-		if not normal:
+		if not hide_ctx:
 			_set_mouse_hidden(false)
 	elif kb_moving and now - _last_mouse_motion_msec >= MOUSE_IDLE_HIDE_MS:
 		_set_mouse_hidden(true)
@@ -776,6 +787,15 @@ func _normal_cursor_mode() -> bool:
 		return false
 	var controller := get_tree().get_first_node_in_group(&"block_placement_controller") as BlockPlacementController
 	return controller == null or not controller.construction_mode
+
+## Combat counts as a hide context on the player's turn: WASD/arrows
+## step cells through CombatManager (echo input, not _held_moves),
+## so the same idle-hide applies mid-battle. Off-turn or between
+## encounters the cursor stays available for hover targeting.
+func _combat_cursor_mode() -> bool:
+	var manager := get_tree().get_first_node_in_group(&"combat_managers") as CombatManager
+	return manager != null and manager.session != null \
+		and manager.player_turn_active()
 
 func _set_mouse_hidden(value: bool) -> void:
 	if mouse_hidden == value:
@@ -952,12 +972,16 @@ const ACTION_ANIMATION_FOLDERS := {
 	"attack": "Attack",
 	"attacked": "Attacked",
 	"idle": "Idle",
+	"winning": "Winning Pose",
 }
 const ACTION_FPS := 12.0
 ## Hit-reaction clips play faster than attack swings — a flinch
 ## should snap, not swing.
 const ATTACKED_FPS := 16.0
 const DEATH_FPS := 10.0
+## Victory pose plays at half the attack swing rate — it's a held
+## celebration beat, not a strike.
+const WINNING_FPS := 6.0
 ## Idle loop fps — slow breathe/bounce like the enemy pack.
 const IDLE_FPS := 8.0
 ## Feet anchor: px BELOW the cell diamond's center (bottom vertex is
@@ -1024,7 +1048,7 @@ func _ensure_action_animations(frames: SpriteFrames) -> void:
 			frames.add_frame(animation, texture)
 		frames.set_animation_loop(animation, true)
 		frames.set_animation_speed(animation, IDLE_FPS)
-	for prefix in [&"attack", &"attacked"]:
+	for prefix in [&"attack", &"attacked", &"winning"]:
 		for direction in WALK_ANIMATION_DIRS:
 			var textures := _action_frames_for(String(prefix), direction)
 			if textures.is_empty():
@@ -1037,7 +1061,9 @@ func _ensure_action_animations(frames: SpriteFrames) -> void:
 				frames.add_frame(animation, texture)
 			frames.set_animation_loop(animation, false)
 			frames.set_animation_speed(animation,
-				ATTACKED_FPS if prefix == &"attacked" else ACTION_FPS)
+				ATTACKED_FPS if prefix == &"attacked"
+				else WINNING_FPS if prefix == &"winning"
+				else ACTION_FPS)
 			var offset := _clip_ground_offset(_idle_texture_for(direction), textures)
 			if offset != 0.0:
 				_action_ground_offsets[animation] = offset
@@ -1194,6 +1220,19 @@ func play_attacked() -> void:
 func play_death() -> void:
 	_play_action(&"death")
 
+## Victory pose: always the FRONT (south-west) clip regardless of
+## facing — plays once, then animation_finished hands the sprite
+## back to idle. No-ops for avatars without a "Winning Pose" folder.
+func play_winning() -> void:
+	var anim := StringName("winning_south-west")
+	if visual == null or visual.sprite_frames == null \
+			or not visual.sprite_frames.has_animation(anim):
+		return
+	visual.animation = anim
+	visual.play(anim)
+	visual.position.x = _visual_anchor_x()
+	visual.position.y = _visual_base_y + _animation_y_offset(anim)
+
 func _action_anim_for(prefix: StringName) -> StringName:
 	if prefix == &"death":
 		return &"death"
@@ -1219,7 +1258,7 @@ func _on_animation_finished() -> void:
 	var anim := visual.animation
 	var clip := String(anim)
 	if clip.begins_with("attack_") or clip.begins_with("attacked_") \
-			or anim == &"death":
+			or clip.begins_with("winning_") or anim == &"death":
 		_update_facing_animation()
 
 func _update_facing_animation() -> void:
