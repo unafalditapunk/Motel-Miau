@@ -70,7 +70,8 @@ const WANDER_STEP_SECONDS := 0.22
 ## FloorRoomSpec.enemy_spawns entry (random when several qualify)
 ## and queues one spawn for it — a room seeds gradually with a mix
 ## of types, never all variants on the same wave. Single-player
-## only; paused while an encounter is live.
+## only; keeps running during encounters (new foes wait for the
+## next fight — they never join the live session).
 const SPAWN_INTERVAL := 12.0
 var _spawn_countdown := SPAWN_INTERVAL
 ## Player's room on the previous frame — hostile-room auto-start
@@ -198,14 +199,13 @@ var _chest_wait_foes: Array = []
 var _chest_wait_room: Room = null
 ## Live-enemy roster — in-memory persistence across floor switches.
 ## floor_id -> {"floor_ref": Floor, "rooms": {room_coords -> {
-##   "seeded": {enemy_id: int},   # initial-population spawns consumed
 ##   "enemies": [record]          # living foes only
 ## }}} where record = {instance_id, enemy_id, local, elevation,
-## facing}. "seeded" makes a spec's enemy_spawns count an INITIAL
-## population: kills permanently shrink the living set and the
-## director never refills; an emptied "enemies" array with seeded
-## counts means "fully cleared", not "unseeded". The &"" key covers
-## fixtures with no FloorManager. No disk persistence — Phase 1 only.
+## facing}. Restored foes count toward their spec's live-population
+## cap like any other node, so the director tops a room back up to
+## enemy_spawns counts after kills or floor switches. The &"" key
+## covers fixtures with no FloorManager. No disk persistence —
+## Phase 1 only.
 var _enemy_roster := {}
 var _next_enemy_instance_id := 1
 
@@ -1099,11 +1099,16 @@ func _update_enemy_room_visuals() -> void:
 	if world == null:
 		return  # no world context (bare test fixtures) — keep visible
 	var visuals := world.visuals
+	# During a battle only the fighters stay visible — enemies in
+	# other rooms (never pulled into the session) hide until the
+	# encounter ends; the per-frame reveal rule restores them.
+	var in_battle := session != null
 	for foe in enemies:
 		if foe == null or not is_instance_valid(foe):
 			continue
 		var room := foe.room
-		var revealed := visuals != null and visuals.is_room_revealed(room)
+		var revealed := visuals != null and visuals.is_room_revealed(room) \
+			and (not in_battle or _combat_enemies.has(foe))
 		if foe.visible != revealed:
 			foe.visible = revealed
 		foe.set_room_deemphasis(
@@ -1210,15 +1215,18 @@ func _pick_wander_cell(room: Room, foe: CombatEnemy, grid: CombatGrid) -> Vector
 # Administration Mode: spawn director + hostile rooms
 # ------------------------------------------------------------------
 
-## Per-frame spawn countdown. Skipped entirely in multiplayer or
-## while an encounter is live (the countdown restarts fresh after
-## teardown instead of dumping a backlog of spawns).
+## Per-frame spawn countdown. Skipped entirely in multiplayer; an
+## active encounter does NOT pause it — the director keeps seeding
+## rooms during battle. Fresh spawns can't join the live session
+## (its roster was snapshotted at start) and can't trigger a new
+## encounter until this one ends (_hostile_encounter_ready gates
+## on session == null), so they simply wait for the next fight.
 func _update_enemy_spawns(delta: float) -> void:
 	_prune_roster()
-	if not _mp_allows_combat() or session != null:
+	if not _mp_allows_combat():
 		_spawn_countdown = SPAWN_INTERVAL
-		# Drop any queued wave — spawning during/after an encounter
-		# would dump a backlog the player never asked for.
+		# Multiplayer drops any queued wave — spawning there would
+		# dump a backlog the player never asked for.
 		_pending_spawns.clear()
 		return
 	# Drain at most ONE queued spawn per frame: a wave spanning
@@ -1250,24 +1258,23 @@ func _spawn_next_director_enemy() -> void:
 		return
 	var enemy_id := StringName(entry.get("enemy", &""))
 	var cap := int(entry.get("cap", 0))
-	# cap is the INITIAL population for this spec entry — seeded
-	# counts spawns-ever, so kills never reopen the entry.
-	if cap <= 0 or _roster_seeded_count(room, enemy_id) >= cap:
+	# cap is the room's MAX live population for this spec entry —
+	# kills reopen it and later waves refill toward the cap.
+	if cap <= 0 or _alive_count_in_room(room, enemy_id) >= cap:
 		return
-	var foe := _spawn_director_enemy(room, enemy_id)
-	if foe != null:
-		_roster_mark_seeded(room, enemy_id)
+	_spawn_director_enemy(room, enemy_id)
 
 ## One spawn wave: for every room on the active floor whose spec has
 ## enemy_spawns, AT MOST ONE under-filled entry gets a queued spawn —
 ## when a room has several eligible entries one is picked at random
 ## (randi) so the room populates gradually with a mix of types
-## instead of every variant appearing on the same wave. count remains
-## the INITIAL population for that entry (spawns-ever; kills
-## permanently reduce the living set and restores never count, so a
-## room seeds once and never refills). The wave only QUEUES spawns —
-## _update_enemy_spawns drains _pending_spawns one per frame so
-## multi-room waves don't hitch a single frame.
+## instead of every variant appearing on the same wave. count is the
+## entry's MAX LIVE population: while fewer living foes of that id
+## stand in the room (director, manual, summoned, or prototype
+## spawns all count) the entry stays eligible and kills reopen it —
+## the director refills toward the cap on later waves. The wave only
+## QUEUES spawns — _update_enemy_spawns drains _pending_spawns one
+## per frame so multi-room waves don't hitch a single frame.
 func _spawn_wave() -> void:
 	if _floor_manager == null or _floor_manager.active_floor == null:
 		return
@@ -1288,7 +1295,7 @@ func _spawn_wave() -> void:
 			var cap := int((entry as Dictionary).get("count", 0))
 			if cap <= 0 or not EnemyCatalog.has(enemy_id):
 				continue
-			if _roster_seeded_count(room, enemy_id) >= cap:
+			if _alive_count_in_room(room, enemy_id) >= cap:
 				continue
 			eligible.append({"enemy": enemy_id, "cap": cap})
 		if eligible.is_empty():
@@ -2567,7 +2574,7 @@ func _roster_floor_entry(floor_id: StringName,
 		_enemy_roster[floor_id] = entry
 	return entry
 
-## Room-level bucket {"seeded", "enemies"} inside a floor entry.
+## Room-level bucket {"enemies"} inside a floor entry.
 func _roster_room_entry(floor_id: StringName, coords: Vector2i,
 		create := false) -> Dictionary:
 	var floor_entry := _roster_floor_entry(floor_id, create)
@@ -2576,7 +2583,7 @@ func _roster_room_entry(floor_id: StringName, coords: Vector2i,
 	var rooms: Dictionary = floor_entry["rooms"]
 	var room_entry: Dictionary = rooms.get(coords, {})
 	if room_entry.is_empty() and create:
-		room_entry = {"seeded": {}, "enemies": []}
+		room_entry = {"enemies": []}
 		rooms[coords] = room_entry
 	return room_entry
 
@@ -2622,28 +2629,6 @@ func _roster_remove(foe: CombatEnemy) -> void:
 				if int(records[i].get("instance_id", 0)) == foe.instance_id:
 					records.remove_at(i)
 					return
-
-## Initial-population spawns already consumed for a room's spec
-## entry. Restored living foes do NOT count here — they were counted
-## when they originally spawned, so restores can't retrigger the
-## director.
-func _roster_seeded_count(room: Room, enemy_id: StringName) -> int:
-	var floor_entry := _roster_floor_entry(_roster_floor_key())
-	if floor_entry.is_empty():
-		return 0
-	var room_entry: Dictionary = floor_entry.get("rooms", {}).get(
-		room.room_coordinates, {})
-	var seeded: Dictionary = room_entry.get("seeded", {})
-	return int(seeded.get(enemy_id, 0))
-
-## Marks one initial-population spawn as consumed. Called only after
-## a director spawn actually succeeds — failed cell picks retry on a
-## later wave.
-func _roster_mark_seeded(room: Room, enemy_id: StringName) -> void:
-	var room_entry := _roster_room_entry(
-		_roster_floor_key(), room.room_coordinates, true)
-	var seeded: Dictionary = room_entry["seeded"]
-	seeded[enemy_id] = int(seeded.get(enemy_id, 0)) + 1
 
 ## Drops roster buckets whose floor was deleted — or deleted and
 ## recreated under the same id (floor_ref identity check catches

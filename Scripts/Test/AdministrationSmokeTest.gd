@@ -246,22 +246,25 @@ func _run_checks() -> void:
 	_expect(combat != null, "combat manager missing")
 	if combat == null:
 		return
-	# enemy_spawns count = INITIAL population (seeded once, kills never
-	# refill). The prototype slime isn't a director spawn, so seeded
-	# counts start at 0 regardless of live enemies already in the room.
+	# enemy_spawns count = MAX LIVE population per enemy id — the
+	# director keeps refilling after kills. The prototype slime
+	# counts toward the slime cap (its "" id maps to slime), so the
+	# slime target is max(base, cap), not base + cap.
 	var slime_base := combat._alive_count_in_room(room, EnemyCatalog.SLIME)
 	var crawler_base := combat._alive_count_in_room(room, EnemyCatalog.CRAWLER)
 	_floor_manager.set_room_enemy_spawns(room.room_coordinates, [
 		{"enemy": "slime", "count": 2},
 		{"enemy": "crawler", "count": 1}])
+	var slime_target := maxi(slime_base, 2)
+	var crawler_target := maxi(crawler_base, 1)
 	# One-entry-per-room-per-wave: each wave queues AT MOST ONE spawn
 	# for this room — a random under-filled entry when several
 	# qualify — so the room seeds gradually with a mix of types.
-	# Drive waves until both initial populations are seeded; the
-	# per-wave delta must never exceed one enemy of either type.
+	# Drive waves until both populations reach their caps; the
+	# per-wave delta must never exceed one enemy.
 	var waves := 0
-	while (combat._roster_seeded_count(room, EnemyCatalog.SLIME) < 2
-			or combat._roster_seeded_count(room, EnemyCatalog.CRAWLER) < 1) \
+	while (combat._alive_count_in_room(room, EnemyCatalog.SLIME) < slime_target
+			or combat._alive_count_in_room(room, EnemyCatalog.CRAWLER) < crawler_target) \
 			and waves < 30:
 		var before := combat._alive_count_in_room(room, EnemyCatalog.SLIME) \
 			+ combat._alive_count_in_room(room, EnemyCatalog.CRAWLER)
@@ -271,24 +274,42 @@ func _run_checks() -> void:
 		_expect(after - before <= 1,
 			"wave %d spawned %d enemies at once" % [waves, after - before])
 		waves += 1
-	_expect(waves < 30, "director never seeded both entries")
-	_expect(combat._alive_count_in_room(room, EnemyCatalog.SLIME) == slime_base + 2 \
-			and combat._alive_count_in_room(room, EnemyCatalog.CRAWLER) == crawler_base + 1,
-		"initial populations not reached: slime=%d crawler=%d" % [
+	_expect(waves < 30, "director never reached both population caps")
+	_expect(combat._alive_count_in_room(room, EnemyCatalog.SLIME) == slime_target \
+			and combat._alive_count_in_room(room, EnemyCatalog.CRAWLER) == crawler_target,
+		"population caps not reached: slime=%d crawler=%d" % [
 			combat._alive_count_in_room(room, EnemyCatalog.SLIME),
 			combat._alive_count_in_room(room, EnemyCatalog.CRAWLER)])
-	# Seeded entries are exhausted — further waves spawn nothing even
-	# though live counts could still grow under the old refill rule.
+	# Caps reached — further waves spawn nothing.
 	combat._update_enemy_spawns(CombatManager.SPAWN_INTERVAL + 0.1)
 	combat._update_enemy_spawns(0.016)
-	_expect(combat._alive_count_in_room(room, EnemyCatalog.SLIME) == slime_base + 2 \
-			and combat._alive_count_in_room(room, EnemyCatalog.CRAWLER) == crawler_base + 1,
-		"seeded director refilled after population reached")
-	_expect(combat._roster_seeded_count(room, EnemyCatalog.SLIME) == 2 \
-			and combat._roster_seeded_count(room, EnemyCatalog.CRAWLER) == 1,
-		"seeded counts wrong: slime=%d crawler=%d" % [
-			combat._roster_seeded_count(room, EnemyCatalog.SLIME),
-			combat._roster_seeded_count(room, EnemyCatalog.CRAWLER)])
+	_expect(combat._alive_count_in_room(room, EnemyCatalog.SLIME) == slime_target \
+			and combat._alive_count_in_room(room, EnemyCatalog.CRAWLER) == crawler_target,
+		"director spawned past the population caps")
+	# A kill reopens the entry — the next wave refills toward the cap.
+	var slime_foe: CombatEnemy = null
+	for foe in combat.enemies:
+		if is_instance_valid(foe) and foe.room == room \
+				and combat._foe_catalog_id(foe) == EnemyCatalog.SLIME \
+				and not foe.death_pending:
+			slime_foe = foe
+			break
+	_expect(slime_foe != null, "no slime to kill for the refill check")
+	if slime_foe != null:
+		combat._roster_remove(slime_foe)
+		combat.enemies.erase(slime_foe)
+		slime_foe.queue_free()
+		combat._mark_enemies_dirty()
+		_expect(combat._alive_count_in_room(room, EnemyCatalog.SLIME) \
+				== slime_target - 1,
+			"slime count did not drop after the kill")
+		combat._update_enemy_spawns(CombatManager.SPAWN_INTERVAL + 0.1)
+		_expect(combat._alive_count_in_room(room, EnemyCatalog.SLIME) \
+				== slime_target,
+			"director did not refill the killed slime")
+		_expect(combat._alive_count_in_room(room, EnemyCatalog.CRAWLER) \
+				== crawler_target,
+			"refill wave spawned an over-cap crawler")
 	var crawler: CombatEnemy = null
 	for foe in combat.enemies:
 		if is_instance_valid(foe) and foe.enemy_id == EnemyCatalog.CRAWLER:
@@ -319,6 +340,32 @@ func _run_checks() -> void:
 		"battle did not close build mode")
 	_expect(CombatManager.any_active(self),
 		"any_active lock missing during combat")
+
+	# --- Battle visibility: only combatants stay visible ---
+	# A foe spawned AFTER the session snapshot joins the room but
+	# never the fight — the room is revealed, so only the battle
+	# gate can hide it.
+	var fighter: CombatEnemy = null
+	for foe in combat._combat_enemies:
+		if is_instance_valid(foe):
+			fighter = foe
+			break
+	_expect(fighter != null, "no combat foe to compare visibility")
+	var extra_local := combat._pick_spawn_cell(room)
+	var extra := combat.spawn_enemy_at(room, extra_local) \
+		if extra_local.x >= 0 else null
+	_expect(extra != null, "mid-battle spawn for visibility check failed")
+	if fighter != null and extra != null:
+		combat._update_enemy_room_visuals()
+		_expect(fighter.visible,
+			"combat foe hidden during battle")
+		_expect(not extra.visible,
+			"non-combat foe visible during battle")
+		# Teardown restores the reveal rule — the bystander reappears.
+		combat.session.end_encounter()
+		combat._update_enemy_room_visuals()
+		_expect(extra.visible,
+			"non-combat foe did not reappear after battle")
 
 func _report() -> void:
 	if _failures.is_empty():

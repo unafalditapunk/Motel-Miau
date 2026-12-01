@@ -3,8 +3,9 @@ extends SceneTree
 ## Smoke test for the in-memory live-enemy roster (CombatManager
 ## Phase 1): living enemies keep their identity/catalog/room/cell/
 ## facing across floor switches, defeated enemies stay dead, the
-## spawn director treats enemy_spawns count as a one-time initial
-## population, restores never duplicate, and deleted floors/rooms
+## spawn director treats enemy_spawns count as a max live
+## population that refills after kills, restores never duplicate,
+## and deleted floors/rooms
 ## prune their roster buckets. Single-player FloorManager + RoomWorld
 ## fixture (FloorManagementSmokeTest style) plus a bound
 ## CombatManager; all saves redirect to a scratch root.
@@ -174,9 +175,11 @@ func _run_checks() -> void:
 		if is_instance_valid(foe) and foe.enemy_id == EnemyCatalog.WHITE_SLIME:
 			foe_w = foe
 	_expect(foe_w != null, "summoned white slime missing from enemies")
-	# One director-seeded slime in room_a0 (initial population = 1).
+	# One director-seeded slime in room_a0 — count is the MAX LIVE
+	# population and foe_s already fills one slot, so cap 2 leaves
+	# room for exactly one director spawn.
 	_floor_manager.set_room_enemy_spawns(room_a0.room_coordinates, [
-		{"enemy": "slime", "count": 1}])
+		{"enemy": "slime", "count": 2}])
 	_manager._update_enemy_spawns(CombatManager.SPAWN_INTERVAL + 0.1)
 	var seeded_slime := false
 	for foe in _manager.enemies:
@@ -285,7 +288,8 @@ func _run_checks() -> void:
 			expected_alive, _manager.enemies.size()])
 	_expect(_foe_by_instance(_manager, g_id) == null,
 		"defeated green slime reappeared")
-	# The seeded slime's spec is exhausted — waves spawn nothing new.
+	# room_a0's slime population is back at its cap (foe_s + the
+	# director slime) — waves spawn nothing new.
 	var slimes_before := _manager._alive_count_in_room(
 		_room_world.get_room(Vector2i(0, 0)), EnemyCatalog.SLIME)
 	_manager._update_enemy_spawns(CombatManager.SPAWN_INTERVAL + 0.1)
@@ -293,10 +297,7 @@ func _run_checks() -> void:
 	var slimes_after := _manager._alive_count_in_room(
 		_room_world.get_room(Vector2i(0, 0)), EnemyCatalog.SLIME)
 	_expect(slimes_after == slimes_before,
-		"director refilled a seeded room: %d -> %d" % [slimes_before, slimes_after])
-	_expect(_manager._roster_seeded_count(
-			_room_world.get_room(Vector2i(0, 0)), EnemyCatalog.SLIME) == 1,
-		"seeded count not preserved across switches")
+		"director spawned past the population cap: %d -> %d" % [slimes_before, slimes_after])
 
 	# --- Room deletion prunes its roster bucket ---
 	room_a1_new = _room_world.get_room(Vector2i(1, 0))

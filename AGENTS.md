@@ -315,7 +315,7 @@ Turn-based combat lives in `Scripts/Combat/`:
 - Floor switches force-end any active encounter and despawn every
   enemy NODE, but the in-memory enemy roster
   (`CombatManager._enemy_roster`: floor_id → room_coordinates →
-  {seeded counts, living records of instance_id/enemy_id/local
+  {living records of instance_id/enemy_id/local
   cell/elevation/facing}) preserves them — `_on_floor_switched`
   rebuilds the NEW floor's set via `_restore_roster` against the
   rematerialized rooms (cells re-validated, never silently
@@ -336,7 +336,11 @@ Turn-based combat lives in `Scripts/Combat/`:
   hide
   with their room and dim in deemphasized neighbors like room
   contents. Same concealment rule as remote avatars
-  (MultiplayerManager._update_avatar_visibility). No room_world in
+  (MultiplayerManager._update_avatar_visibility). While a session
+  is live the reveal is additionally gated on membership in
+  `_combat_enemies` — foes outside the fight (other rooms, or
+  spawned mid-battle after the roster snapshot) stay hidden until
+  teardown, when the per-frame rule restores them. No room_world in
   bare test fixtures → sync skipped, visibility untouched.
 - Disciplines (Mutant Cursed): `AbilityCatalog` (static defs +
   unlock table L1–L5), `CombatSkillset` (per-encounter runtime on
@@ -990,11 +994,11 @@ bullets below.
   `FloorManager.set_room_hostile`) and an "Enemies…" button; R opens
   the enemy catalogue panel for the room under the cursor. The
   catalogue edits `FloorRoomSpec.enemy_spawns`
-  (`[{"enemy": <EnemyCatalog id>, "count": <INITIAL population>}]`
-  via `FloorManager.set_room_enemy_spawns`) — count is the total-ever
-  spawn budget per entry, consumed via the roster's `seeded` counts:
-  a room seeds once and kills permanently reduce the living set
-  (no refills, restores never retrigger the director). `EnemyCatalog` (Scripts/Combat) defines spawnable types
+  (`[{"enemy": <EnemyCatalog id>, "count": <max live population>}]`
+  via `FloorManager.set_room_enemy_spawns`) — count is the cap on
+  LIVING foes of that id in the room: the director keeps refilling
+  after kills (battle or not), and manual/summon/prototype spawns of
+  the same id count toward it (`""`-id foes map to slime). `EnemyCatalog` (Scripts/Combat) defines spawnable types
   (slime, crawler, baby green slime, baby white slime: display name,
   art root, HP, plus optional `attack_range`/`attack_damage`/
   `move_budget`/`ai`/`heal_amount`/`heal_every` combat fields —
@@ -1015,16 +1019,20 @@ bullets below.
   `max_hp`/`display_name` carry the catalog def into combat.
   `CombatManager._update_enemy_spawns` runs a spawn director: every
   `SPAWN_INTERVAL` (12s) each configured room picks AT MOST ONE
-  not-yet-seeded `enemy_spawns` entry — randomly among the
-  under-filled ones via `randi()` when several qualify — and gets ONE
+  under-filled `enemy_spawns` entry — randomly among the
+  eligible ones via `randi()` when several qualify — and gets ONE
   enemy at a random standable cell (`_pick_spawn_cell`,
-  ≥3 cells from a player inside the room), paused during encounters,
-  single-player only; spawned foes wander like the prototype. Waves are STAGGERED: `_spawn_wave` only queues
+  ≥3 cells from a player inside the room), single-player only;
+  spawned foes wander like the prototype. The director keeps running
+  DURING encounters — fresh spawns can't join the live session
+  (roster snapshotted at start) and can't trigger a new one until it
+  ends. Waves are STAGGERED: `_spawn_wave` only queues
   `{room, enemy_id, cap}` entries into `_pending_spawns` and
   `_update_enemy_spawns` drains at most ONE per frame
   (`_spawn_next_director_enemy` re-validates room + cap at pop
 time), so a multi-room wave never stacks every spawn's cost on one
-  frame; the queue clears on floor switch and during encounters.
+  frame; the queue clears only on multiplayer entry and floor
+  switch.
   Perf caches: `CombatEnemy.warm_art_cache()` (called from
   WorldBootstrap on single-player boots) pre-builds every catalog
   pack's SpriteFrames into the static `_art_cache` (~250ms once at
