@@ -48,7 +48,6 @@ const TOOLBAR_SLOT_PX := 32.0
 const TOOLBAR_MAX_SLOTS := 9
 const SLOT_SIZE := TOOLBAR_SLOT_PX
 const SLOT_GAP := 0.0
-const SLOT_FONT_SIZE := 7
 const SLOT_ICON_SIZE := 24.0
 ## Number keys map to hotbar slots: KEY_1 -> slot 0, etc.
 const FIRST_SLOT_KEY := KEY_1
@@ -119,9 +118,6 @@ var _slot_box: HBoxContainer
 var _slot_ids: Array[StringName] = []
 var _slot_buttons: Array[Button] = []
 var _slot_icons: Array[TextureRect] = []
-var _slot_numbers: Array[Label] = []
-var _slot_uses: Array[Label] = []
-var _slot_costs: Array[Label] = []
 ## Health orb widgets (bottom-left, standalone).
 var _orb: Control
 var _orb_tex: TextureRect
@@ -621,9 +617,6 @@ func _build_slots() -> void:
 	_slot_ids.clear()
 	_slot_buttons.clear()
 	_slot_icons.clear()
-	_slot_numbers.clear()
-	_slot_uses.clear()
-	_slot_costs.clear()
 	var count := 0
 	if manager != null:
 		for ability_id in manager.player_ability_ids():
@@ -631,7 +624,7 @@ func _build_slots() -> void:
 				break
 			count += 1
 			_slot_ids.append(ability_id)
-			_slot_box.add_child(_make_slot(ability_id, count))
+			_slot_box.add_child(_make_slot(ability_id))
 	# Crop the 9-cell strip to the equipped count and size the bar to
 	# match — every cell is pixel-identical so any width tiles cleanly.
 	var cells := mini(count, TOOLBAR_MAX_SLOTS)
@@ -647,7 +640,7 @@ func _build_slots() -> void:
 			cells * TOOLBAR_CELL_PX, TOOLBAR_CELL_PX)
 		_toolbar_tex.texture = atlas
 
-func _make_slot(ability_id: StringName, index: int) -> Button:
+func _make_slot(ability_id: StringName) -> Button:
 	var button := AbilitySlotButton.new()
 	button.ability_id = ability_id
 	button.ui = self
@@ -678,48 +671,6 @@ func _make_slot(ability_id: StringName, index: int) -> Button:
 	PixelUi.nearest(icon)
 	button.add_child(icon)
 	_slot_icons.append(icon)
-
-	var number := Label.new()
-	number.text = str(index)
-	PixelUi.style_label(number, PixelUi.TEXT_DIM, SLOT_FONT_SIZE)
-	number.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	number.set_anchors_preset(Control.PRESET_TOP_LEFT)
-	number.offset_left = 1.0
-	number.offset_top = 1.0
-	number.offset_right = 10.0
-	number.offset_bottom = 10.0
-	button.add_child(number)
-	_slot_numbers.append(number)
-
-	var uses := Label.new()
-	uses.text = ""
-	PixelUi.style_label(uses, Color(1.0, 0.85, 0.4), SLOT_FONT_SIZE)
-	uses.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	uses.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	uses.offset_left = -11.0
-	uses.offset_top = -10.0
-	uses.offset_right = -1.0
-	uses.offset_bottom = -1.0
-	uses.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	button.add_child(uses)
-	_slot_uses.append(uses)
-
-	# Turn-clock price, top-right corner ("2s"). Static per ability —
-	# affordability is what _refresh_slot_states dims for.
-	var cost := Label.new()
-	var seconds := manager.action_time_cost(&"ability", ability_id) \
-		if manager != null else 0.0
-	cost.text = "%ds" % int(seconds) if seconds > 0.0 else "0s"
-	PixelUi.style_label(cost, Color(0.55, 0.75, 1.0), SLOT_FONT_SIZE)
-	cost.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	cost.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	cost.offset_left = -14.0
-	cost.offset_top = 1.0
-	cost.offset_right = -1.0
-	cost.offset_bottom = 10.0
-	cost.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	button.add_child(cost)
-	_slot_costs.append(cost)
 
 	button.tooltip_text = _slot_tooltip_text(ability_id)
 	var aid: StringName = ability_id
@@ -788,8 +739,6 @@ func _refresh_slot_states(my_turn: bool, busy: bool, _pc: Combatant) -> void:
 			_slot_style_selected() if selected else _slot_style(unusable, true))
 		button.add_theme_stylebox_override(&"disabled",
 			_slot_style_selected() if selected else _slot_style(true))
-		_slot_uses[i].text = str(uses_left) if uses_left >= 0 else ""
-		_slot_uses[i].visible = uses_left >= 0
 		# Dead slots (no uses left, not your turn, etc.) also darken
 		# the icon itself — the stylebox wash alone reads too light.
 		_slot_icons[i].modulate = Color(0.45, 0.45, 0.5) if unusable \
