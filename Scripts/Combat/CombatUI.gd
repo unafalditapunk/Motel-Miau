@@ -34,6 +34,38 @@ class AbilitySlotButton extends Button:
 			return ui._slot_tooltip_node(ability_id)
 		return null
 
+## Roster HP bar: chunked pixel-art fill — dark frame, recessed
+## track, and discrete lit segments with a light top edge, colored
+## green->red by remaining fraction. `fraction` queues a redraw.
+class PixelHpBar extends Control:
+	const SEG := 4.0
+	const GAP := 1.0
+	var fraction := 1.0:
+		set(v):
+			fraction = clampf(v, 0.0, 1.0)
+			queue_redraw()
+
+	func _draw() -> void:
+		if size.x < 3.0 or size.y < 3.0:
+			return
+		draw_rect(Rect2(Vector2.ZERO, size), Color(0.03, 0.03, 0.05))
+		var inner := Rect2(1.0, 1.0, size.x - 2.0, size.y - 2.0)
+		draw_rect(inner, Color(0.10, 0.09, 0.12))
+		var fill_col := Color(0.35, 0.9, 0.35).lerp(
+			Color(0.9, 0.25, 0.2), 1.0 - fraction)
+		var highlight := fill_col.lightened(0.4)
+		var total := int(floor((inner.size.x + GAP) / (SEG + GAP)))
+		var lit := int(round(fraction * float(total)))
+		for i in total:
+			if i >= lit:
+				break
+			var sx := inner.position.x + float(i) * (SEG + GAP)
+			if sx + SEG > inner.end.x:
+				break
+			draw_rect(Rect2(sx, inner.position.y, SEG, inner.size.y),
+				fill_col)
+			draw_rect(Rect2(sx, inner.position.y, SEG, 1.0), highlight)
+
 const RESULT_SECONDS := 1.4
 ## Battle toolbar: Assets/UI/Sprites/toolbar/toolbar.png is a
 ## 576x64 strip of NINE identical 64px slot cells. Each cell renders
@@ -101,7 +133,7 @@ const BANNER_FADE := 0.4
 ## health orb (which owns the bottom-left corner).
 const ROSTER_ROW := 46.0
 const ROSTER_PORTRAIT := 34.0
-const ROSTER_HP_H := 4.0
+const ROSTER_HP_H := 8.0
 ## Portrait crop: keeps only the TOP fraction of the sprite's
 ## opaque region — head + chest for 2-block-tall avatars/enemies,
 ## same zoom the slime busts already read at. Legs/feet are cut.
@@ -1072,10 +1104,9 @@ func _update_roster() -> void:
 			return
 		var frac := clampf(float(c.hp) / float(maxi(c.max_hp, 1)),
 			0.0, 1.0)
-		var fill: ColorRect = row["fill"]
-		fill.anchor_right = frac
-		fill.color = Color(0.35, 0.9, 0.35).lerp(
-			Color(0.9, 0.25, 0.2), 1.0 - frac)
+		var bar := row["hp"] as PixelHpBar
+		if bar != null:
+			bar.fraction = frac
 
 ## One roster row: framed box with a thin HP bar across the top
 ## and the combatant's live sprite frame below it. Missing art
@@ -1133,29 +1164,20 @@ func _make_roster_row(c: Combatant, is_current: bool) -> Dictionary:
 	box.modulate = Color.WHITE if is_current else Color(1, 1, 1, 0.6)
 	panel.add_child(box)
 
-	# HP bar: dark track + fraction-width fill, both pinned to the
-	# top edge inside the frame.
-	var track := ColorRect.new()
-	track.color = Color(0.0, 0.0, 0.0, 0.75)
-	track.anchor_right = 1.0
-	track.offset_left = 1.0
-	track.offset_right = -1.0
-	track.offset_top = 1.0
-	track.offset_bottom = 1.0 + ROSTER_HP_H
-	track.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	box.add_child(track)
-	var frac := clampf(float(c.hp) / float(maxi(c.max_hp, 1)), 0.0, 1.0)
-	var fill := ColorRect.new()
-	fill.anchor_left = 0.0
-	fill.anchor_right = frac
-	fill.offset_left = 1.0
-	fill.offset_right = 0.0
-	fill.offset_top = 1.0
-	fill.offset_bottom = 1.0 + ROSTER_HP_H
-	fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	fill.color = Color(0.35, 0.9, 0.35).lerp(
-		Color(0.9, 0.25, 0.2), 1.0 - frac)
-	box.add_child(fill)
+	# HP bar: chunked pixel-art bar pinned to the top edge inside
+	# the frame; fraction set on build, then updated per-frame.
+	var frac := clampf(float(c.hp) / float(maxi(c.max_hp, 1)),
+		0.0, 1.0)
+	var hp_bar := PixelHpBar.new()
+	hp_bar.anchor_left = 0.0
+	hp_bar.anchor_right = 1.0
+	hp_bar.offset_left = 1.0
+	hp_bar.offset_right = -1.0
+	hp_bar.offset_top = 1.0
+	hp_bar.offset_bottom = 1.0 + ROSTER_HP_H
+	hp_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hp_bar.fraction = frac
+	box.add_child(hp_bar)
 
 	# Portrait: the combatant's live sprite frame centered in the
 	# box; tinted square + initial when no art is available.
@@ -1220,7 +1242,7 @@ func _make_roster_row(c: Combatant, is_current: bool) -> Dictionary:
 	PixelUi.nearest(frame)
 	box.add_child(frame)
 
-	return {"c": c, "panel": panel, "fill": fill}
+	return {"c": c, "panel": panel, "hp": hp_bar}
 
 static var _portrait_crop_cache := {}
 
