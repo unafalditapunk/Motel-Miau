@@ -1207,6 +1207,12 @@ func _animation_for_direction(direction: Vector2i) -> StringName:
 # Combat action clips (cosmetic — CombatManager drives the calls)
 # ------------------------------------------------------------------
 
+## South-west idle sprite for UI portraits (combat turn-order
+## roster) — a static frame, not whatever the sprite is currently
+## playing. Null when the avatar has no SW art.
+func portrait_texture() -> Texture2D:
+	return _idle_texture_for(Vector2i(0, 1))
+
 ## One-shot clips for combat feedback. Missing clips (avatars without
 ## the animation folders) no-op so older characters are unaffected.
 func play_attack() -> void:

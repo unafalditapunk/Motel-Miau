@@ -601,7 +601,7 @@ func _test_turn_timer() -> void:
 	_expect(_manager.ui._hg_tex.texture
 		== _manager.ui._hg_reset_textures[last_reset],
 		"reset clip should hold its last frame")
-	_expect(_manager.ui._hg_time.text == "0",
+	_expect(_manager.ui._hg_time.text == "00",
 		"held frame should read 0, got '%s'" % _manager.ui._hg_time.text)
 
 # ------------------------------------------------------------------

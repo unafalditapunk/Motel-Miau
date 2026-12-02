@@ -28,6 +28,9 @@ extends RefCounted
 ##                 absent = melee approach-and-hold
 ##   heal_amount  int        — HP restored per support proc
 ##   heal_every   int        — own turns between support procs
+##   blocks_tall  int        — visual height in blocks for UI
+##                 portraits (absent = 1; combat logic uses the
+##                 foe's own height_units, this is cosmetic only)
 ##
 ## Fields beyond hp/art/name are optional — legacy defs keep the
 ## original melee behavior.
@@ -45,11 +48,13 @@ const ENEMIES := {
 		"attack_damage": 4,
 		"attacks_per_turn": 2,
 		"move_budget": 3,
+		"blocks_tall": 1,
 	},
 	CRAWLER: {
 		"display_name": "Crawler",
 		"root": "res://Assets/Enemies/crawler",
 		"hp": 12,
+		"blocks_tall": 1,
 	},
 	GREEN_SLIME: {
 		"display_name": "Baby Green Slime",
@@ -59,6 +64,7 @@ const ENEMIES := {
 		"attack_damage": 1,
 		"move_budget": 3,
 		"ai": &"hit_and_run",
+		"blocks_tall": 1,
 	},
 	WHITE_SLIME: {
 		"display_name": "Baby White Slime",
@@ -70,6 +76,7 @@ const ENEMIES := {
 		"ai": &"support",
 		"heal_amount": 4,
 		"heal_every": 2,
+		"blocks_tall": 1,
 	},
 }
 

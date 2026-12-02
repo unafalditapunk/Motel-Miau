@@ -105,10 +105,39 @@ Turn-based combat lives in `Scripts/Combat/`:
   match. One slot per EQUIPPED ability; number keys
   1-9 + click select; `AbilitySlotButton` inner class builds a
   structured custom tooltip; Esc cancels targeting; the armed slot
-  keeps its highlight until another pick or a successful use) plus
-  a compact info panel TOP-LEFT (round/turn/HP, status,
-  Drowsiness/Hope effects — no End Turn button; Space ends
-  the turn). Abilities are TWO-STEP:
+  keeps its highlight until another pick or a successful use). The
+  old top-left info panel is GONE — replaced by two widgets:
+  a transient turn BANNER top-center (`_banner`, a bare floating
+  Label — no panel chrome, thick dark outline for legibility —
+  `PixelUi.style_title` 16px) showing "Combat started!" on
+  `begin()` (the opening turn is pre-seeded into `_banner_key` so
+  it never also fires "My turn!"), "My turn!" on each player
+  `turn_changed`, and
+  "Enemy turn…" once per enemy phase (consecutive enemy turns
+  don't re-announce; `_maybe_announce_turn` dedupes on
+  id+round key); it holds ~1.2s then fades 0.4s via `_banner_tween`,
+  one at a time. `set_status` (hit lines, "Not enough time.") is
+  currently a NO-OP stub — the banner is reserved for turn
+  announcements; callers stay wired for a future message area. And a turn-ORDER ROSTER on the left edge
+  (`_roster`, top → just above the health orb): one ~46px row per
+  LIVING combatant ordered current-actor-first then
+  `session.turn_order` sequence (`_rebuild_roster`, sig-gated on
+  id list so refresh() spam doesn't rebuild); each row is a flat
+  dark framed box with a thin HP bar across the top (green→red by
+  fraction, updated per-frame in `_update_roster`, which also
+  evicts dead rows between refreshes) and a portrait: the
+  SOUTH-WEST idle frame via `portrait_texture()` on
+  Player/CombatEnemy (static art, not the live clip). Sprites for
+  2-block-tall combatants (player `height_units >= 2`, foe
+  `blocks_tall >= 2` — EnemyCatalog `blocks_tall` field, all
+  current mobs = 1) get `_portrait_crop` keeping only the top
+  `ROSTER_CROP_TOP` (0.5) as a SQUARE window horizontally
+  centered on the bust's opaque bbox (avatars stand off-center
+  in their PNGs) — head+chest bust; 1-block mobs keep
+  the full-sprite zoom. Tinted square + initial fallback when
+  art is missing. Current actor = bright border + full
+  brightness, others dimmed. There is no End Turn button; Space
+  ends the turn. Abilities are TWO-STEP:
   press/click arms a targeting mode — ATTACK for enemy abilities
   (range>0; only VALID targets — alive, in range, LOS — get the
   `enemy_target_cell_tile` marker via `_armed_valid_targets`, and
@@ -373,8 +402,8 @@ Turn-based combat lives in `Scripts/Combat/`:
   gated on is_main + alive). `CombatManager` seeds the player
   skillset at start_encounter and exposes player_use_ability /
   select_ability_mode / player_ability_ids; CombatUI renders the
-  toolbar slots + effects label (Drowsiness/Hope) and
-  arms per-ability click targeting. `DisciplinePanel` (K key,
+  toolbar slots and arms per-ability click targeting.
+  `DisciplinePanel` (K key,
   group `discipline_panels`, blocked during combat so equipment
   can't change mid-encounter) lists abilities with equip toggles;
   Player/BlockPlacementController/CombatManager all check

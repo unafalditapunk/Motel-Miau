@@ -2593,6 +2593,7 @@ func _apply_enemy_def(foe: CombatEnemy, enemy_id: StringName) -> void:
 	foe.enemy_id = enemy_id
 	foe.display_name = EnemyCatalog.display_name(enemy_id)
 	foe.max_hp = EnemyCatalog.hp(enemy_id)
+	foe.blocks_tall = int(EnemyCatalog.def(enemy_id).get("blocks_tall", 1))
 
 ## Picks a standable cell a few steps from the player and spawns the
 ## prototype enemy there. Returns null when no suitable cell exists.

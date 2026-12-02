@@ -178,6 +178,14 @@ func _test_encounter_and_slots() -> void:
 	var ui := _ui()
 	_expect(ui.is_combat_visible(), "combat UI should be visible")
 	_expect(ui._toolbar.visible, "hotbar should be visible")
+	# Turn banner + roster: the opening turn was announced and both
+	# living combatants (player first — it opens the fight) have rows.
+	_expect(ui._banner.visible and ui._banner.text != "",
+		"turn banner should be showing, got '%s'" % ui._banner.text)
+	_expect(ui._roster.visible and ui._roster_rows.size() == 2,
+		"roster should list 2 combatants, got %d" % ui._roster_rows.size())
+	_expect(ui._roster_rows[0]["c"].id == CombatManager.PLAYER_ID,
+		"roster should lead with the player")
 	# Level 3 progression equips three abilities in unlock order.
 	_expect(ui._slot_ids == [&"frenzy", &"putrid_phlegm", &"drowsiness"],
 		"slot ids wrong: %s" % str(ui._slot_ids))
@@ -378,8 +386,8 @@ func _test_ability_time_costs() -> void:
 	ui._unhandled_input(_key(KEY_ESCAPE))
 	_manager.turn_time_left = 1.5
 	ui._unhandled_input(_key(KEY_1))
-	_expect(ui._status.text == ui.format_reason(&"no_time"),
-		"unaffordable slot should show no_time, got '%s'" % ui._status.text)
+	_expect(ui._slot_unusable_reason(&"frenzy") == &"no_time",
+		"unaffordable slot should report no_time")
 	_expect(ui.armed_ability == &"",
 		"unaffordable slot must not arm")
 	var hp2: int = ec.hp
@@ -421,8 +429,8 @@ func _test_unavailable_reason() -> void:
 	_manager.turn_time_left = _manager.action_time_cost(
 		&"ability", &"putrid_phlegm") - 0.5
 	ui._unhandled_input(_key(KEY_2))
-	_expect(ui._status.text == ui.format_reason(&"no_time"),
-		"slot without time should show no_time, got '%s'" % ui._status.text)
+	_expect(ui._slot_unusable_reason(&"putrid_phlegm") == &"no_time",
+		"slot without time should report no_time")
 	_expect(ui.armed_ability == &"",
 		"unusable slot must not arm")
 	# Fresh turn for the victory check.

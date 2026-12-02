@@ -103,10 +103,15 @@ run_one() {
     if [ ! -f "$PROJECT_ROOT/Scripts/Test/$test.gd" ]; then
         echo "SKIPPED (script missing)" > "$out"
         echo 97 > "$code_file"
+        echo 0 > "$RESULTS_DIR/$test.time"
         return
     fi
+    local t0
+    t0=$(date +%s%N)
     "$GODOT" --headless --path "$PROJECT_ROOT" -s "$script" > "$out" 2>&1
     echo $? > "$code_file"
+    # elapsed milliseconds for profiling
+    echo $(( ($(date +%s%N) - t0) / 1000000 )) > "$RESULTS_DIR/$test.time"
 }
 export -f run_one
 export GODOT PROJECT_ROOT RESULTS_DIR
@@ -141,6 +146,18 @@ for test in "${TESTS[@]}"; do
     FAILED+=("$test")
     printf '%s\n' "$output" | grep -E 'SCRIPT ERROR|Parse Error|FAIL:' | head -6 | sed 's/^/    /'
 done
+
+# Slowest-tests summary (per-test wall time under parallel load).
+if [ ${#TESTS[@]} -gt 1 ]; then
+    echo ""
+    echo "Slowest tests:"
+    for test in "${TESTS[@]}"; do
+        t=$(cat "$RESULTS_DIR/$test.time" 2>/dev/null || echo 0)
+        printf '%s %s\n' "$t" "$test"
+    done | sort -rn | head -8 | while read -r t name; do
+        printf '  %6d ms  %s\n' "$t" "$name"
+    done
+fi
 
 echo ""
 if [ ${#FAILED[@]} -eq 0 ] && [ "$RAN" -eq "$TOTAL" ]; then

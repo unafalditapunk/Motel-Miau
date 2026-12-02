@@ -83,6 +83,10 @@ static var _metric_cache := {}
 var world_cell := Vector2i.ZERO
 var elevation := 0.0
 var height_units := 2.0
+## Visual height in blocks for UI portraits (EnemyCatalog
+## blocks_tall; 1 = mob, 2 = avatar-sized). Cosmetic only — pathing
+## keeps using height_units.
+var blocks_tall := 1
 ## CombatSession combatant id assigned at encounter start
 ## (&"enemy" for the first foe, &"enemy_2"... for the rest). Empty
 ## outside combat — lets CombatManager map session ids back to nodes.
@@ -381,6 +385,12 @@ func _play_or_queue(anim: StringName) -> void:
 func _action_anim(prefix: String) -> StringName:
 	var dir_name: String = DIR_NAMES.get(facing, "south-west")
 	return StringName("%s_%s" % [prefix, dir_name])
+
+## South-west idle sprite for UI portraits (combat turn-order
+## roster) — the rotations/<dir>.png art (stable body size), not
+## whatever clip is playing. Null when no SW art exists.
+func portrait_texture() -> Texture2D:
+	return _idle_reference_texture(Vector2i(0, 1))
 
 ## Enemy attack clip, faced toward the player (CombatManager sets
 ## facing first via face_toward_world).
