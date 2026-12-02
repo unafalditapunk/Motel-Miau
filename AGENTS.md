@@ -25,29 +25,133 @@ Or a single test:
 godot --headless --path <project> -s res://Scripts/Test/<TestName>.gd
 ```
 
-Smoke tests (SceneTree scripts in `Scripts/Test/`): PrototypeSmokeTest,
-PlayerCollisionSmokeTest, CameraSmokeTest, PlayerDirectionSmokeTest,
-RoomWorldSmokeTest, RoomTransitionSmokeTest, MainRoomWorldSmokeTest,
-RoomLayoutSmokeTest, RoomConnectionSmokeTest, RoomNeighborhoodSmokeTest,
-SaveIntegritySmokeTest, TileSmokeTest, TileVariantSmokeTest,
-CarpetSmokeTest,
-BuildingCatalogSmokeTest, BuildingUiSmokeTest, FloorSmokeTest,
-FloorPersistenceSmokeTest, FloorPanelSmokeTest,
-FloorManagementSmokeTest, CreationModeSmokeTest,
-WorldSnapshotSmokeTest, BuildOpsSmokeTest,
-StructuralGuardSmokeTest, FloorTransitionSmokeTest,
-StructuralOpsSmokeTest, FloorOpsSmokeTest, ServerPersistenceSmokeTest,
-SpawnPointSmokeTest, PortalSmokeTest, PortalTransitionSmokeTest,
-PortalLifecycleSmokeTest, TransitionOverlaySmokeTest,
-AvatarPanelSmokeTest, CombatGridSmokeTest,
-CombatSessionSmokeTest, CombatEncounterSmokeTest,
-MutantCursedSmokeTest, CombatHotbarSmokeTest, DebugChatSmokeTest,
-EnemyWanderSmokeTest, TileVariantSmokeTest, AmbientLightSmokeTest,
+Smoke tests (SceneTree scripts in `Scripts/Test/`): PlayerFixtureGroupSmokeTest,
+CameraSmokeTest, RoomSceneGroupSmokeTest,
+MainRoomWorldSmokeTest,
+RoomGraphGroupSmokeTest, TileGroupSmokeTest,
+BuildingCatalogSmokeTest, BuildingUiSmokeTest, FloorCoreGroupSmokeTest,
+FloorWorldGroupSmokeTest, FloorSimGroupSmokeTest,
+FloorNetGroupSmokeTest,
+PortalGroupSmokeTest,
+CreationModeSmokeTest,
+TransitionOverlaySmokeTest,
+AvatarPanelSmokeTest, CombatCoreGroupSmokeTest,
+CombatEncounterGroupSmokeTest,
+AmbientLightSmokeTest,
 CombatVfxSmokeTest, AdministrationSmokeTest,
-MultiEnemyCombatSmokeTest, EnemyRosterSmokeTest, HostileSpawnSmokeTest.
+EnemyRosterSmokeTest, HostileSpawnSmokeTest.
 Each prints `<NAME>_SMOKE: OK`. Tests that touch the filesystem redirect
 `RoomSaveSystem.save_dir`/`FloorSaveSystem.save_root` to a
 `user://smoke_*` scratch dir so they never write to the real saves.
+
+Consolidated clusters: related tests can share ONE Godot process via
+the `SmokeTestModule` pattern (`Scripts/Test/SmokeTestModule.gd`,
+RefCounted) — each member keeps its assertions in a `*Module.gd`
+(module gets `tree`/`group_mode`/`failures`/`report()`/`teardown()`
+from the base; `teardown()` MUST free every node it added), the
+original `*SmokeTest.gd` file becomes a thin SceneTree wrapper so it
+stays independently executable, and a `*GroupSmokeTest.gd` runner
+hosts the modules sequentially (SETTLE_FRAMES between them so
+queue_free'd fixtures exit cleanly) and prints per-member
+`[Name] OK/FAILED` lines plus a `<CLUSTER>_SMOKE:` group marker.
+First cluster: TileGroupSmokeTest hosts TileSmokeTestModule +
+TileVariantSmokeTestModule + CarpetSmokeTestModule; second:
+FloorCoreGroupSmokeTest hosts FloorSmokeTestModule +
+FloorManagementSmokeTestModule (the floor-core pair — pure
+FloorManager + scratch RoomWorld, no WorldBootstrap); third:
+FloorWorldGroupSmokeTest hosts FloorPanelSmokeTestModule
+(WorldBootstrap UI) + FloorPersistenceSmokeTestModule (heavy
+save/load round-trips — each module owns a distinct
+FloorSaveSystem.save_root scratch, so one module can never read
+another's test data); fourth: FloorNetGroupSmokeTest hosts
+FloorOpsSmokeTestModule + FloorTransitionSmokeTestModule (the
+multiplayer pair — each boots WorldBootstrap + SERVER/CLIENT
+MultiplayerManager nodes with NO real ENet peer; teardown frees
+_mm/_client_mm BEFORE their worlds so group membership, _world
+refs and signal connections die with the nodes); fifth:
+PortalGroupSmokeTest hosts PortalSmokeTestModule (single-player
+WorldBootstrap, multi-stage portal trigger/chain/editor) +
+PortalTransitionSmokeTestModule + PortalLifecycleSmokeTestModule
+(both SERVER MultiplayerManager + replica worlds; orphan
+WorldBootstrap stubs are tracked and free()d since they never
+enter the tree); sixth: PlayerFixtureGroupSmokeTest hosts
+PrototypeSmokeTestModule + PlayerCollisionSmokeTestModule +
+PlayerDirectionSmokeTestModule (the trivial .tscn fixture trio —
+VisualStyleTest/CollisionTest/PlayerDirectionTest scenes, zero
+save dirs and zero globals; teardown queue_free's the whole
+fixture scene); seventh: RoomSceneGroupSmokeTest hosts
+RoomWorldSmokeTestModule + RoomTransitionSmokeTestModule (both
+boot the same RoomWorldTest.tscn fixture — 3x3 room grid, camera,
+player; each module redirects RoomSaveSystem.save_dir +
+FloorSaveSystem.save_root to its own scratch root as lifecycle
+plumbing since RoomWorld save paths must never see another
+module's dirs); eighth: RoomGraphGroupSmokeTest hosts
+RoomLayoutSmokeTestModule + RoomConnectionSmokeTestModule +
+RoomNeighborhoodSmokeTestModule + SaveIntegritySmokeTestModule
+(the code-built RoomWorld graph cluster — no .tscn fixtures, no
+WorldBootstrap; each module owns a distinct
+RoomSaveSystem.save_dir scratch — RoomNeighborhood gained one in
+initialize() since the standalone never set a save dir — and
+SaveIntegrity keeps its verbatim save_dir restore, made redundant
+but harmless by the runner's static snapshot/restore); ninth:
+CombatCoreGroupSmokeTest hosts CombatGridSmokeTestModule +
+CombatSessionSmokeTestModule + MutantCursedSmokeTestModule (the
+pure-combat cluster — code-built Room/BlockLayer fixtures, no
+WorldBootstrap; sessions/resolvers/skillsets are RefCounted so
+the only node teardown is the fixture Room; MutantCursed keeps
+its verbatim save_root/save_dir save+restore and its transient
+CharacterProgression/DisciplinePanel/CombatManager nodes are
+queue_free'd inline — CombatManager.any_active(self) became
+any_active(tree) since the module is not a SceneTree); tenth:
+CombatEncounterGroupSmokeTest hosts CombatEncounterSmokeTestModule
++ MultiEnemyCombatSmokeTestModule + CombatHotbarSmokeTestModule +
+EnemyWanderSmokeTestModule + DebugChatSmokeTestModule (the
+live-encounter cluster — the first four share the 8x8 code-built
+Room/BlockLayer fixture with a real Player + CombatManager each;
+enemies are children of their own manager so teardown frees the
+whole encounter, the 3600s enemy_turn_delay coroutine never fires,
+and hit-stop is gated off under --headless; Hotbar and DebugChat
+keep their verbatim save_root/save_dir redirects to distinct
+smoke_combat_hotbar / smoke_debug_chat scratch dirs; DebugChat's
+any_open(self) became any_open(tree)); eleventh:
+FloorSimGroupSmokeTest hosts WorldSnapshotSmokeTestModule +
+SpawnPointSmokeTestModule + BuildOpsSmokeTestModule +
+StructuralGuardSmokeTestModule + ServerPersistenceSmokeTestModule +
+StructuralOpsSmokeTestModule (the floor-simulation cluster, ordered
+by ascending lifecycle weight — three pure FloorManager+RoomWorld
+code-built sims, then the bare MultiplayerManager CLIENT-stub guard
+(is_client(self) became is_client(tree)), then the two modules that
+boot a real WorldBootstrap.tscn; ServerPersistence and StructuralOps
+teardown() now frees the _net_world/_world the standalones dropped
+via quit(), and every module keeps its own SCRATCH_ROOT under
+FloorSaveSystem.save_root). The
+standalone
+Tile*/Floor*/Portal*/Player*/WorldSnapshot/SpawnPoint/BuildOps/
+Structural*/ServerPersistence/SaveIntegrity/
+Combat*/EnemyWander/DebugChat/MultiEnemySmokeTest wrappers remain
+for single-test runs;
+`-- reverse` on a group runner checks order independence. Module
+teardown must free EVERY node it added — including nodes never
+parented to the tree (e.g. FloorManagement's restart-simulation
+FloorManager, freed via free() not queue_free). Member modules must
+set their own save-dir scratch paths in initialize() and never rely
+on another module's state.
+
+Static-state isolation: group runners snapshot
+`FloorSaveSystem.save_root`, `RoomSaveSystem.save_dir` and
+`AvatarCatalog.selection_path` via
+`SmokeTestModule.snapshot_statics()` immediately before each
+module's `initialize()`, and restore them via
+`SmokeTestModule.restore_statics()` only AFTER that module's
+`teardown()` AND the settle frames have completed — so
+`_exit_tree → save_game` hooks still see the finished module's own
+scratch dirs. Restoration runs on every exit path (pass, member
+failure, or the MAX_MODULE_FRAMES timeout) because it lives in the
+runner's settle countdown, not in module code. Standalone wrappers
+never call these helpers, so single-test behavior is unchanged.
+Snapshot/restore accesses the statics through `load()`+`get()`/`set()`
+on each GDScript resource (no class_name dependency); a missing
+script push_errors loudly rather than skipping silently.
 
 ## Combat (prototype, single-player only)
 

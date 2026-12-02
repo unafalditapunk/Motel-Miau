@@ -24,51 +24,27 @@ case "$JOBS" in ''|*[!0-9]*) JOBS=4;; esac
 [ "$JOBS" -gt 8 ] && JOBS=8
 
 TESTS=(
-    PrototypeSmokeTest
-    PlayerCollisionSmokeTest
+    PlayerFixtureGroupSmokeTest
     CameraSmokeTest
-    PlayerDirectionSmokeTest
-    RoomWorldSmokeTest
-    RoomTransitionSmokeTest
+    RoomSceneGroupSmokeTest
     MainRoomWorldSmokeTest
-    RoomLayoutSmokeTest
-    RoomConnectionSmokeTest
-    RoomNeighborhoodSmokeTest
-    SaveIntegritySmokeTest
-    FloorSmokeTest
-    FloorPersistenceSmokeTest
-    FloorPanelSmokeTest
-    FloorManagementSmokeTest
+    RoomGraphGroupSmokeTest
+    FloorCoreGroupSmokeTest
+    FloorWorldGroupSmokeTest
     CreationModeSmokeTest
-    TileSmokeTest
-    TileVariantSmokeTest
-    CarpetSmokeTest
+    TileGroupSmokeTest
     BuildingCatalogSmokeTest
     BuildingUiSmokeTest
-    WorldSnapshotSmokeTest
-    BuildOpsSmokeTest
-    StructuralGuardSmokeTest
-    FloorTransitionSmokeTest
-    StructuralOpsSmokeTest
-    FloorOpsSmokeTest
-    ServerPersistenceSmokeTest
-    SpawnPointSmokeTest
-    PortalSmokeTest
-    PortalTransitionSmokeTest
-    PortalLifecycleSmokeTest
+    FloorSimGroupSmokeTest
+    FloorNetGroupSmokeTest
+    PortalGroupSmokeTest
     TransitionOverlaySmokeTest
     AvatarPanelSmokeTest
-    CombatGridSmokeTest
-    CombatSessionSmokeTest
-    CombatEncounterSmokeTest
-    MutantCursedSmokeTest
-    CombatHotbarSmokeTest
-    DebugChatSmokeTest
-    EnemyWanderSmokeTest
+    CombatCoreGroupSmokeTest
+    CombatEncounterGroupSmokeTest
     AmbientLightSmokeTest
     CombatVfxSmokeTest
     AdministrationSmokeTest
-    MultiEnemyCombatSmokeTest
     EnemyRosterSmokeTest
     HostileSpawnSmokeTest
 )
