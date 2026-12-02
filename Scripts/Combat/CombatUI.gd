@@ -210,7 +210,7 @@ func _build() -> void:
 	_banner.add_theme_color_override(&"font_outline_color",
 		Color(0.0, 0.0, 0.0, 0.95))
 	_banner.add_theme_constant_override(&"outline_size", 6)
-	PixelUi.style_title(_banner, PixelUi.TEXT_COLOR, 16, true)
+	PixelUi.style_title(_banner, PixelUi.TEXT_COLOR, 24, true)
 	_banner.visible = false
 	add_child(_banner)
 
@@ -694,6 +694,19 @@ func _make_slot(ability_id: StringName) -> Button:
 	button.add_child(icon)
 	_slot_icons.append(icon)
 
+	# Hotbar key number (1-9) pinned to the slot's top-left corner.
+	var key_label := Label.new()
+	key_label.text = str(_slot_ids.find(ability_id) + 1)
+	key_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	key_label.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	key_label.offset_left = 1.0
+	key_label.offset_top = 0.0
+	key_label.add_theme_color_override(&"font_outline_color",
+		Color(0.0, 0.0, 0.0, 0.9))
+	key_label.add_theme_constant_override(&"outline_size", 3)
+	PixelUi.style_label(key_label, Color.WHITE, 10, false)
+	button.add_child(key_label)
+
 	button.tooltip_text = _slot_tooltip_text(ability_id)
 	var aid: StringName = ability_id
 	button.pressed.connect(func() -> void: _on_slot_pressed(aid))
@@ -1068,6 +1081,18 @@ func _update_roster() -> void:
 ## and the combatant's live sprite frame below it. Missing art
 ## falls back to a tinted square + initial. Current actor gets a
 ## bright border and full brightness; the rest dim.
+static var _roster_cell_tex: Texture2D = null
+
+## One toolbar cell (64x64 region of the strip) reused as the
+## roster row backdrop — cached so every row shares the atlas.
+func _roster_cell_texture() -> Texture2D:
+	if _roster_cell_tex == null and _toolbar_base_tex != null:
+		var atlas := AtlasTexture.new()
+		atlas.atlas = _toolbar_base_tex
+		atlas.region = Rect2(0.0, 0.0, TOOLBAR_CELL_PX, TOOLBAR_CELL_PX)
+		_roster_cell_tex = atlas
+	return _roster_cell_tex
+
 func _make_roster_row(c: Combatant, is_current: bool) -> Dictionary:
 	var panel := PanelContainer.new()
 	panel.custom_minimum_size = Vector2(ROSTER_ROW, ROSTER_ROW)
@@ -1079,12 +1104,27 @@ func _make_roster_row(c: Combatant, is_current: bool) -> Dictionary:
 	flat.set_border_width_all(1)
 	flat.set_corner_radius_all(0)
 	flat.anti_aliasing = false
-	flat.content_margin_left = 3.0
-	flat.content_margin_right = 3.0
-	flat.content_margin_top = 3.0
-	flat.content_margin_bottom = 3.0
+	flat.content_margin_left = 0.0
+	flat.content_margin_right = 0.0
+	flat.content_margin_top = 0.0
+	flat.content_margin_bottom = 0.0
 	panel.add_theme_stylebox_override(&"panel", flat)
 	PixelUi.nearest(panel)
+
+	# Box art: the hotbar slot cell (toolbar.png) stretched over the
+	# whole row — it replaces the flat chrome; the panel keeps only
+	# its 1px current-actor highlight border. Falls back to the flat
+	# panel alone when the strip is missing.
+	var cell_tex := _roster_cell_texture()
+	if cell_tex != null:
+		var bg := TextureRect.new()
+		bg.texture = cell_tex
+		bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+		bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		bg.stretch_mode = TextureRect.STRETCH_SCALE
+		bg.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		panel.add_child(bg)
 
 	var box := Control.new()
 	box.custom_minimum_size = Vector2(
@@ -1162,6 +1202,23 @@ func _make_roster_row(c: Combatant, is_current: bool) -> Dictionary:
 		letter.add_theme_constant_override(&"outline_size", 3)
 		PixelUi.style_label(letter, PixelUi.TEXT_COLOR, 14, true)
 		box.add_child(letter)
+
+	# Highlight frame above the box art — the panel's own border sits
+	# under the stretched cell texture, so the current-actor ring is
+	# redrawn on top.
+	var frame := Panel.new()
+	frame.set_anchors_preset(Control.PRESET_FULL_RECT)
+	frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var frame_style := StyleBoxFlat.new()
+	frame_style.bg_color = Color(0.0, 0.0, 0.0, 0.0)
+	frame_style.border_color = Color(0.85, 0.72, 0.45, 0.95) if is_current \
+		else Color(0.45, 0.42, 0.34, 0.8)
+	frame_style.set_border_width_all(1)
+	frame_style.set_corner_radius_all(0)
+	frame_style.anti_aliasing = false
+	frame.add_theme_stylebox_override(&"panel", frame_style)
+	PixelUi.nearest(frame)
+	box.add_child(frame)
 
 	return {"c": c, "panel": panel, "fill": fill}
 
