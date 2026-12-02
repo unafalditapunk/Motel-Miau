@@ -32,6 +32,19 @@ const HIT_POP_SECONDS := 0.08
 const HIT_RISE := 28.0
 const HIT_LIFE := 0.5
 const HEAL_TINT := Color(0.5, 1.0, 0.6)
+## Frenzy claw-slash pack: 12 frames @64x64, claw sweeps left->right
+## (+X) across the frame, so the sprite is rotated by the attack
+## angle to align the swing with the hit direction.
+const FRENZY_FRAME_DIR := "res://Assets/Skills/Frenzy/"
+const FRENZY_FRAME_COUNT := 12
+const FRENZY_FPS := 14.0
+const FRENZY_SCALE := 0.85
+## Vertical lift above the target's cell-diamond anchor: entities
+## stand with feet at the diamond's bottom vertex, so a ~1-block-tall
+## enemy's torso sits about half a block (16px) above `position`.
+## Centering the 64px claw there keeps the slash on the body instead
+## of at foot level.
+const FRENZY_LIFT := 16.0
 ## Target flinch: screen-space jolt away from the attacker.
 const FLINCH_DISTANCE := 4.0
 const FLINCH_SECONDS := 0.15
@@ -63,6 +76,8 @@ var _fx_watched := {}
 
 static var _tex_cache := {}
 static var _glyph_tex_cache := {}
+static var _frenzy_frames: Array[Texture2D] = []
+static var _frenzy_frames_scanned := false
 
 func _ready() -> void:
 	_add_material = CanvasItemMaterial.new()
@@ -374,17 +389,70 @@ func cancel_drop(actor: Node2D) -> void:
 			(tween as Tween).kill()
 	_drop_tweens.erase(actor_id)
 
+## Frenzy claw slash: the 12-frame Assets/Skills/Frenzy pack played
+## once over the struck enemy, rotated so the claw sweep points along
+## the attack direction. Falls back to the procedural crimson slash
+## when the art is missing.
+func play_frenzy_claw(pos: Vector2, angle: float,
+		claw_z := FX_Z) -> void:
+	var frames := _frenzy_frame_textures()
+	if frames.is_empty():
+		play_slash(pos, angle, Color(1.0, 0.35, 0.3), 1.5)
+		return
+	var sprite_frames := SpriteFrames.new()
+	sprite_frames.set_animation_speed(&"default", FRENZY_FPS)
+	sprite_frames.set_animation_loop(&"default", false)
+	for tex in frames:
+		sprite_frames.add_frame(&"default", tex)
+	var claw := AnimatedSprite2D.new()
+	claw.sprite_frames = sprite_frames
+	claw.animation = &"default"
+	claw.centered = true
+	claw.position = pos
+	claw.scale = Vector2.ONE * FRENZY_SCALE
+	claw.rotation = angle
+	# Depth-sort like a mob: one slot ABOVE the target's z so the
+	# claw draws over the enemy it hits — foes and the VFX layer are
+	# siblings under CombatManager, and foes are appended after vfx,
+	# so an EQUAL z would still lose the sibling-order tie. Anything
+	# standing in a deeper cell (player, furniture, cubes in front)
+	# has a much larger depth step (~50-144/cell) and still covers
+	# the claw.
+	claw.z_index = clampi(claw_z + 1, -4096, 4096)
+	add_child(claw)
+	claw.animation_finished.connect(claw.queue_free)
+	claw.play(&"default")
+
+## Lazy-loads the Frenzy frame PNGs once; empty array when the pack
+## is absent (missing art must not spam load errors).
+static func _frenzy_frame_textures() -> Array[Texture2D]:
+	if _frenzy_frames_scanned:
+		return _frenzy_frames
+	_frenzy_frames_scanned = true
+	for i in FRENZY_FRAME_COUNT:
+		var path := "%sframe-%03d.png" % [FRENZY_FRAME_DIR, i + 1]
+		if ResourceLoader.exists(path):
+			var tex := load(path) as Texture2D
+			if tex != null:
+				_frenzy_frames.append(tex)
+	return _frenzy_frames
+
 ## Ability-specific flourish on top of the generic hit feedback.
 ## `caster`/`target` are the actor nodes for lunges; positions are
 ## canvas coords.
 func play_ability(ability_id: StringName, caster_pos: Vector2,
-		target_pos: Vector2, caster: Node2D, _target: Node2D) -> void:
+		target_pos: Vector2, caster: Node2D, target: Node2D) -> void:
 	match ability_id:
 		&"frenzy":
-			# Frenzy: bigger crimson swing + harder lunge.
+			# Frenzy: claw-slash pack on the struck enemy + harder lunge.
 			var angle := (target_pos - caster_pos).angle()
-			play_slash(caster_pos + (target_pos - caster_pos) * 0.4,
-				angle, Color(1.0, 0.35, 0.3), 1.5)
+			var hit_pos := (target.position \
+				if target != null and is_instance_valid(target) \
+				else target_pos) + Vector2(0.0, -FRENZY_LIFT)
+			var claw_z := target.z_index \
+				if target != null and is_instance_valid(target) \
+				else FX_Z
+			play_frenzy_claw(hit_pos, angle, claw_z)
 			play_lunge(caster, target_pos, 1.6)
 		&"putrid_phlegm":
 			# Putrid Phlegm: green glob arcs caster -> target.

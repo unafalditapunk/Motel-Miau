@@ -185,9 +185,10 @@ func _run_movement_step() -> bool:
 			return true
 		2:
 			# A second command the SAME turn: 2 cells cost 2s and
-			# stack onto the cumulative allowance (1 + 2 = 3). The
-			# clock ticks in real time between steps, so assert the
-			# delta around THIS action, not an absolute value.
+			# stack onto the cumulative allowance (1 + 2 = 3) — which
+			# is the whole 3-cell player budget. The clock ticks in
+			# real time between steps, so assert the delta around
+			# THIS action, not an absolute value.
 			var t1: float = _manager.turn_time_left
 			var m2 := _manager.player_move_to(_w(Vector2i(4, 1)))
 			_expect(bool(m2.get("ok", false)),
@@ -197,7 +198,7 @@ func _run_movement_step() -> bool:
 				"2-cell move should cost 2s, got %.2f -> %.2f"
 				% [t1, _manager.turn_time_left])
 			_expect(pc != null and pc.move_cells_used == 3,
-				"split moves should accumulate, got %d"
+				"split moves should accumulate to the cap, got %d"
 				% (pc.move_cells_used if pc != null else -1))
 			_mv_step = 3
 			return true
@@ -220,22 +221,23 @@ func _run_movement_step() -> bool:
 			_mv_step = 4
 			return true
 		4:
-			# One more cell reaches the 4-cell cap exactly.
+			# The 3-cell budget is already spent: the next cell is
+			# refused by the resolver (move_allowance), free.
+			var cell_before_c: Vector2i = pc.cell if pc != null else Vector2i.ZERO
 			var t2: float = _manager.turn_time_left
-			var m3 := _manager.player_move_to(_w(Vector2i(4, 2)))
-			_expect(bool(m3.get("ok", false)),
-				"move reaching the 4-cell cap should succeed: %s" % str(m3))
-			_expect(pc != null and pc.move_cells_used == 4,
-				"cap move should spend the last cell")
-			_expect(is_equal_approx(_manager.turn_time_left,
-					t2 - CombatManager.MOVE_TIME_PER_CELL),
-				"cap move should cost 1s, got %.2f -> %.2f"
-				% [t2, _manager.turn_time_left])
+			var capped := _manager.player_move_to(_w(Vector2i(4, 2)))
+			_expect(not bool(capped.get("ok", true))
+				and capped.get("reason") == &"move_allowance",
+				"move past the 3-cell cap should fail move_allowance, got %s"
+				% str(capped))
+			_expect(is_equal_approx(_manager.turn_time_left, t2)
+				and pc != null and pc.cell == cell_before_c
+				and pc.move_cells_used == 3,
+				"move_allowance must not move, spend cells, or time")
 			_mv_step = 5
 			return true
 		5:
-			# Allowance exhausted: the next cell is refused by the
-			# resolver (move_allowance) and costs nothing.
+			# Allowance stays exhausted for the rest of the turn.
 			var cell_before_a: Vector2i = pc.cell if pc != null else Vector2i.ZERO
 			var t3: float = _manager.turn_time_left
 			var over := _manager.player_move_to(_w(Vector2i(4, 3)))
@@ -245,7 +247,7 @@ func _run_movement_step() -> bool:
 				% str(over))
 			_expect(is_equal_approx(_manager.turn_time_left, t3)
 				and pc != null and pc.cell == cell_before_a
-				and pc.move_cells_used == 4,
+				and pc.move_cells_used == 3,
 				"move_allowance must not move, spend cells, or time")
 			# Invalid path (the chair cell) is also free.
 			var bad := _manager.player_move_to(_w(Vector2i(3, 3)))
@@ -253,7 +255,7 @@ func _run_movement_step() -> bool:
 				and bad.get("reason") == &"unreachable",
 				"chair move should fail unreachable, got %s" % str(bad))
 			_expect(is_equal_approx(_manager.turn_time_left, t3)
-				and pc != null and pc.move_cells_used == 4,
+				and pc != null and pc.move_cells_used == 3,
 				"invalid move must not consume time or cells")
 			_expect(_manager.reachable_for_player().is_empty(),
 				"reachable set should be empty at the movement cap")
@@ -439,25 +441,33 @@ func _test_white_slime_support() -> void:
 		return
 	# Turn order: player -> white(enemy) -> blue(enemy_2) -> player.
 	# turns_taken counts turns BEGINNAN — white's first starts now.
+	# Wound the blue ally BEFORE white's first turn: the support heal
+	# procs immediately (turns 1, 3, 5 — first turn included).
+	bc.hp = 5
 	_manager.player_end_turn()
 	_expect(wc.turns_taken == 1, "white's first turn should count 1")
 	_manager.enemy_take_turn(&"enemy")
+	# 5 + 4 clamps at blue's max HP (8).
+	_expect(bc.hp == 8,
+		"white should heal the wounded ally on her FIRST turn +4 (clamped), got hp %d"
+		% bc.hp)
 	# White closes to range 2 and hits for 1 (not melee damage 2).
 	_expect(pc.hp == CombatManager.PLAYER_HP - 1,
 		"white should deal 1 damage from range 2, got hp %d" % pc.hp)
-	# Blue's melee turn: adjacent, flat 2 damage.
+	# Blue's melee turn: adjacent, flurry 2 x 4 = 8 damage.
 	_manager.enemy_take_turn(&"enemy_2")
-	_expect(pc.hp == CombatManager.PLAYER_HP - 3,
-		"blue should follow with 2 melee damage, got hp %d" % pc.hp)
-	# Wound the blue ally, then white's SECOND turn procs the heal.
+	_expect(pc.hp == CombatManager.PLAYER_HP - 9,
+		"blue should follow with 2x4 flurry damage, got hp %d" % pc.hp)
+	# Wound blue again: white's SECOND turn is off-cooldown — no heal,
+	# but she still attacks for 1.
 	bc.hp = 5
 	_manager.player_end_turn()
 	_expect(session.is_turn(wc.id), "turn should return to white")
 	_expect(wc.turns_taken == 2, "white's second turn should count 2")
 	_manager.enemy_take_turn(&"enemy")
-	_expect(bc.hp == 7,
-		"white should heal the wounded ally +2, got hp %d" % bc.hp)
-	_expect(pc.hp == CombatManager.PLAYER_HP - 4,
+	_expect(bc.hp == 5,
+		"white must NOT heal on cooldown turn, got hp %d" % bc.hp)
+	_expect(pc.hp == CombatManager.PLAYER_HP - 10,
 		"white should attack again for 1, got hp %d" % pc.hp)
 
 func _combatant(id: StringName) -> Combatant:
@@ -536,6 +546,13 @@ func _test_two_enemy_encounter() -> void:
 	_expect(_manager.ui._hg_tex.texture != null
 		and _manager.ui._hg_tex.texture == _manager.ui._hg_textures[0],
 		"full clock should show the first hourglass frame")
+	# Pad HP for the REST of this shared encounter: the tests below
+	# force many enemy turns and the slime flurries 2x4 per turn —
+	# keep the player alive for the whole suite. (Orb asserts above
+	# already ran against the real 20/20.)
+	var pc_pad := _combatant(CombatManager.PLAYER_ID)
+	if pc_pad != null:
+		pc_pad.hp = 999
 
 # ------------------------------------------------------------------
 # Turn clock: 15s per player turn, expiry auto-ends the turn

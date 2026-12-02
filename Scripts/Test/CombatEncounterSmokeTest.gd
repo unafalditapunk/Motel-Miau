@@ -110,6 +110,7 @@ func _run_phase1() -> void:
 	_test_enemy_turn()
 	_test_attack_and_victory()
 	_test_defeat_and_cleanup()
+	_test_stacked_foes_dedupe()
 	_test_input_guards_after()
 
 func _expect(condition: bool, message: String) -> void:
@@ -162,6 +163,11 @@ func _test_encounter_start() -> void:
 	_expect(pc != null and pc.team == CombatManager.PLAYER_TEAM
 		and ec != null and ec.team == CombatManager.ENEMY_TEAM, "teams wrong")
 	_expect(_manager.player_turn_active(), "player should move first")
+	# The slime flurries 2x4 per turn and this fixture forces several
+	# enemy turns just to restore the player turn — pad HP so the
+	# shared encounter survives them all.
+	if pc != null:
+		pc.hp = 999
 	_expect(_manager.ui.is_combat_visible(), "combat UI should be visible")
 	_expect(CombatManager.any_active(self), "any_active should report combat")
 	_expect(_player._world_ui_blocked(), "exploration input should be locked")
@@ -388,6 +394,46 @@ func _test_defeat_and_cleanup() -> void:
 		"defeat must cancel a pending chest drop")
 	_expect(not CombatManager.any_active(self), "any_active should clear after defeat")
 	_expect(not _player._world_ui_blocked(), "input should be restored after defeat")
+
+# ------------------------------------------------------------------
+# Stacked foes: battle-start dedupe keeps add_combatant happy
+# ------------------------------------------------------------------
+
+func _test_stacked_foes_dedupe() -> void:
+	# Two foes forced onto the same world cell (roster-restore edge
+	# case): the encounter must still register — the dedupe pass bumps
+	# the duplicate to a free cell instead of failing add_combatant.
+	# Player is parked at local (5,6) by the defeat test — spawn the
+	# foes on free cells within interact range of it.
+	var foe_a := _manager.spawn_enemy_at(_room, Vector2i(5, 5))
+	var foe_b := _manager.spawn_enemy_at(_room, Vector2i(4, 6))
+	_expect(foe_a != null and foe_b != null, "dedupe foes should spawn")
+	if foe_a == null or foe_b == null:
+		return
+	foe_b.world_cell = foe_a.world_cell
+	_player.place_at(Vector2i(4, 5), 0.0)
+	_expect(_manager.try_interact(), "stacked encounter should start")
+	var session := _manager.session
+	_expect(session != null and session.state == CombatSession.State.ACTIVE,
+		"stacked encounter should reach ACTIVE")
+	if session == null:
+		return
+	var cells := {}
+	var unique := true
+	for c in session.combatants:
+		if cells.has(c.cell):
+			unique = false
+		cells[c.cell] = true
+	_expect(unique, "combatant start cells must be unique: %s" % str(cells.keys()))
+	_expect(_manager.enemy_combatants().size() == 2,
+		"both stacked foes should join the fight")
+	# Clean up: end the encounter and remove the foes so the
+	# post-combat guard test sees a foe-free room.
+	session.end_encounter()
+	foe_a.queue_free()
+	foe_b.queue_free()
+	_manager._prune_enemies()
+	_manager._mark_enemies_dirty()
 
 # ------------------------------------------------------------------
 # Post-combat exploration

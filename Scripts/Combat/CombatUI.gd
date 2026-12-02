@@ -1153,8 +1153,8 @@ func _update_hourglass(delta: float) -> void:
 			else:
 				# Enemy turns: play through, then hold the last frame.
 				if f >= _hg_reset_textures.size() - 1:
-					_hg_time.text = "0"
-					_set_digit_row(_hg_digits, "0", "",
+					_hg_time.text = "00"
+					_set_digit_row(_hg_digits, "00", "",
 						HG_DIGIT_TINT)
 				return
 	if _hg_textures.is_empty():
@@ -1188,8 +1188,9 @@ func _update_hourglass(delta: float) -> void:
 	var secs := int(ceil(left))
 	if secs != _hg_seconds:
 		_hg_seconds = secs
-		_hg_time.text = str(secs)
-		_set_digit_row(_hg_digits, str(secs), "", HG_DIGIT_TINT)
+		var label := "%02d" % secs
+		_hg_time.text = label
+		_set_digit_row(_hg_digits, label, "", HG_DIGIT_TINT)
 
 func _unhandled_input(event: InputEvent) -> void:
 	if not _panel.visible or _result.visible:

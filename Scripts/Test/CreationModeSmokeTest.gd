@@ -118,10 +118,10 @@ func _run_checks() -> void:
 	_expect(_controller.construction_mode, "Q did not enable build mode")
 	_expect(not _editor.active, "Q entered creation mode directly")
 
-	# --- F enters Creation from Build ---
+	# --- Q enters Creation from Build ---
 	var cam_pos_before_enter := _camera.global_position
-	_editor._unhandled_input(_key(KEY_F))
-	_expect(_editor.active, "F did not enter creation mode from build mode")
+	_editor._unhandled_input(_key(KEY_Q))
+	_expect(_editor.active, "Q did not enter creation mode from build mode")
 	_expect(FloorEditor.any_active(self), "any_active false while editing")
 	_expect(_camera.is_editor_active(), "camera did not enter editor mode")
 	_expect(_controller.construction_mode, "creation mode should keep build mode flag")
@@ -257,10 +257,10 @@ func _run_checks() -> void:
 	_expect(_room_world.registry.get_rooms().size() == 9, "forest rooms = %d" % _room_world.registry.get_rooms().size())
 
 	# --- Grid still works on the new floor; occupied cells detected ---
-	# Build mode survived the floor switch, so F enters directly.
+	# Build mode survived the floor switch, so Q enters directly.
 	_expect(_controller.construction_mode, "build mode lost across floor switch")
-	_editor._unhandled_input(_key(KEY_F))
-	_expect(_editor.active, "F did not enter creation mode on forest")
+	_editor._unhandled_input(_key(KEY_Q))
+	_expect(_editor.active, "Q did not enter creation mode on forest")
 	# Forest room (1,1) sits at global origin (16,16) size 16x16, so
 	# world cell (20,20) is inside it; (-20,-20) is empty floor space.
 	detected = _cell_at_screen_for(Vector2(20.0, 20.0))

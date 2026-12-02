@@ -124,12 +124,80 @@ static func panel_9patch_style(margin := PANEL_9PATCH_MARGIN,
 	style.content_margin_bottom = content
 	return style
 
+# ------------------------------------------------------------------
+# 9-patch button texture — same scheme as the panel chrome but with a
+# deeper ornament (~16px reach on the 48x48 source), so the margin is
+# bigger. StyleBoxTexture can't tint, so each state gets a cached
+# multiply-tinted ImageTexture copy instead of a flat StyleBoxFlat.
+# ------------------------------------------------------------------
+const BUTTON_9PATCH_TEX := "res://Assets/UI/Sprites/panels/panel_magic_light_wood_9patch.png"
+const BUTTON_9PATCH_MARGIN := 16.0
+static var _button_9patch_scanned := false
+static var _button_9patch_base: Image = null
+static var _button_states := {}
+
+## Tinted copy of the button texture for one visual state. `tint` is a
+## multiply color (hover brightens, pressed warms/darkens, disabled
+## fades via alpha). Cached — generated once per state.
+static func _button_state_texture(state: StringName) -> Texture2D:
+	if _button_states.has(state):
+		return _button_states[state]
+	var tint := Color.WHITE
+	var alpha := 1.0
+	match state:
+		&"hover":
+			tint = Color(1.15, 1.15, 1.15)
+		&"pressed":
+			tint = Color(1.45, 0.8, 0.45)
+		&"hover_pressed":
+			tint = Color(1.3, 0.7, 0.4)
+		&"disabled":
+			alpha = 0.4
+	var img := _button_9patch_base.duplicate() as Image
+	for y in img.get_height():
+		for x in img.get_width():
+			var c := img.get_pixel(x, y)
+			c.r = clampf(c.r * tint.r, 0.0, 1.0)
+			c.g = clampf(c.g * tint.g, 0.0, 1.0)
+			c.b = clampf(c.b * tint.b, 0.0, 1.0)
+			c.a *= alpha
+			img.set_pixel(x, y, c)
+	var tex := ImageTexture.create_from_image(img)
+	_button_states[state] = tex
+	return tex
+
+static func _button_state_stylebox(state: StringName) -> StyleBox:
+	var style := StyleBoxTexture.new()
+	style.texture = _button_state_texture(state)
+	style.texture_margin_left = BUTTON_9PATCH_MARGIN
+	style.texture_margin_right = BUTTON_9PATCH_MARGIN
+	style.texture_margin_top = BUTTON_9PATCH_MARGIN
+	style.texture_margin_bottom = BUTTON_9PATCH_MARGIN
+	style.content_margin_left = 6.0
+	style.content_margin_right = 6.0
+	style.content_margin_top = 3.0
+	style.content_margin_bottom = 3.0
+	return style
+
 static func style_button(button: Button, small_font := false) -> void:
-	button.add_theme_stylebox_override(&"normal", make_button_stylebox(BUTTON_BG, BUTTON_BORDER))
-	button.add_theme_stylebox_override(&"hover", make_button_stylebox(BUTTON_BG.lightened(0.12), BUTTON_BORDER))
-	button.add_theme_stylebox_override(&"pressed", make_button_stylebox(BUTTON_PRESSED_BG, BUTTON_BORDER))
-	button.add_theme_stylebox_override(&"hover_pressed", make_button_stylebox(BUTTON_PRESSED_BG.lightened(0.1), BUTTON_BORDER))
-	button.add_theme_stylebox_override(&"disabled", make_button_stylebox(Color(BUTTON_BG, 0.4), BUTTON_BORDER))
+	if not _button_9patch_scanned:
+		_button_9patch_scanned = true
+		var tex := load(BUTTON_9PATCH_TEX) as Texture2D
+		if tex != null:
+			_button_9patch_base = tex.get_image()
+	if _button_9patch_base != null:
+		button.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		button.add_theme_stylebox_override(&"normal", _button_state_stylebox(&"normal"))
+		button.add_theme_stylebox_override(&"hover", _button_state_stylebox(&"hover"))
+		button.add_theme_stylebox_override(&"pressed", _button_state_stylebox(&"pressed"))
+		button.add_theme_stylebox_override(&"hover_pressed", _button_state_stylebox(&"hover_pressed"))
+		button.add_theme_stylebox_override(&"disabled", _button_state_stylebox(&"disabled"))
+	else:
+		button.add_theme_stylebox_override(&"normal", make_button_stylebox(BUTTON_BG, BUTTON_BORDER))
+		button.add_theme_stylebox_override(&"hover", make_button_stylebox(BUTTON_BG.lightened(0.12), BUTTON_BORDER))
+		button.add_theme_stylebox_override(&"pressed", make_button_stylebox(BUTTON_PRESSED_BG, BUTTON_BORDER))
+		button.add_theme_stylebox_override(&"hover_pressed", make_button_stylebox(BUTTON_PRESSED_BG.lightened(0.1), BUTTON_BORDER))
+		button.add_theme_stylebox_override(&"disabled", make_button_stylebox(Color(BUTTON_BG, 0.4), BUTTON_BORDER))
 	button.add_theme_color_override(&"font_color", TEXT_COLOR)
 	button.add_theme_color_override(&"font_hover_color", TEXT_COLOR)
 	button.add_theme_color_override(&"font_pressed_color", Color(0.15, 0.12, 0.08))

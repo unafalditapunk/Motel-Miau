@@ -168,11 +168,13 @@ func _test_encounter_and_slots() -> void:
 	var enemy := _manager.spawn_enemy_at(_room, Vector2i(5, 5))
 	_expect(enemy != null, "enemy should spawn")
 	_expect(_manager.try_interact(), "encounter should start")
-	# HP headroom: the enemy AI hits for 2 every round and the test
-	# needs it alive until the victory check.
+	# HP headroom: the enemy AI hits for 8 every round (2x4 flurry)
+	# and the test needs it alive until the victory check. The player
+	# also takes those hits across many forced turns — pad both.
 	var ec := _manager.enemy_combatant()
 	ec.max_hp = 30
 	ec.hp = 30
+	_manager.player_combatant().hp = 999
 	var ui := _ui()
 	_expect(ui.is_combat_visible(), "combat UI should be visible")
 	_expect(ui._toolbar.visible, "hotbar should be visible")
@@ -180,8 +182,8 @@ func _test_encounter_and_slots() -> void:
 	_expect(ui._slot_ids == [&"frenzy", &"putrid_phlegm", &"drowsiness"],
 		"slot ids wrong: %s" % str(ui._slot_ids))
 	_expect(ui._slot_buttons.size() == 3, "expected 3 slot buttons")
-	_expect(ui._slot_numbers[0].text == "1"
-		and ui._slot_numbers[2].text == "3", "slot numbers wrong")
+	# Slots are icon-only — no keycap numbers, cost badges, or
+	# uses counters are drawn (see CombatUI._make_slot).
 
 # ------------------------------------------------------------------
 # Number-key selection + targeting
@@ -340,15 +342,8 @@ func _test_ability_time_costs() -> void:
 		"sacrifice should cost 4s")
 	_expect(is_equal_approx(_manager.action_time_cost(&"ability", &"hope"), 0.0),
 		"passive hope should cost nothing")
-	# Slot badges show each ability's price.
-	_expect(ui._slot_costs.size() == 3, "expected 3 cost badges")
-	if ui._slot_costs.size() == 3:
-		_expect(ui._slot_costs[0].text == "2s"
-			and ui._slot_costs[1].text == "3s"
-			and ui._slot_costs[2].text == "0s",
-			"slot cost badges wrong: '%s' '%s' '%s'"
-			% [ui._slot_costs[0].text, ui._slot_costs[1].text,
-				ui._slot_costs[2].text])
+	# Slots are icon-only — cost badges were removed with the other
+	# slot chrome; action_time_cost coverage above still applies.
 	# Deterministic adjacency for the execution checks.
 	session.move_combatant_to(pc, _w(Vector2i(4, 5)), 0)
 	session.move_combatant_to(ec, _w(Vector2i(5, 5)), 0)

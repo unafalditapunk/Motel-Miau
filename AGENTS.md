@@ -74,8 +74,9 @@ Turn-based combat lives in `Scripts/Combat/`:
   reads `act_used` to avoid double attacks). Movement DOES have a
   deterministic per-turn cap: `Combatant.move_cells_used` accumulates
   path cost across every move command and `CombatActionResolver.move`
-  rejects with `&"move_allowance"` past `move_budget` (4 cells); both
-  reset in `reset_turn()` each turn.
+  rejects with `&"move_allowance"` past `move_budget` (player 3 cells
+  via `PLAYER_MOVE_BUDGET`, enemies 4 via `MOVE_BUDGET` or their
+  catalog `move_budget`); both reset in `reset_turn()` each turn.
 - `CombatManager` (Node2D, group `combat_managers`, child of
   WorldBootstrap): the only integration point. Spawns one prototype
   `CombatEnemy` in the entry room on single-player boots only
@@ -218,11 +219,18 @@ Turn-based combat lives in `Scripts/Combat/`:
   at the target, impact burst, "-N" float text (red on the player),
   camera shake + hit-stop. `_pending_ability_fx` (set in
   player_use_ability before resolver.use_ability) retints the
-  generic impact per ability — frenzy=crimson, putrid_phlegm=green
-  (and suppresses the melee slash), little_sacrifice=dark red big —
-  and `vfx.play_ability` adds the themed flourish (phlegm lobbed
-  projectile, drowsiness staggered Z's + blue pulse, sacrifice
-  self-flash). `combatant_defeated` spawns death wisps. Time spent
+  generic impact per ability — frenzy=crimson (and suppresses the
+  melee slash: the claw pack is the attack visual), putrid_phlegm=
+  green (also suppresses the slash), little_sacrifice=dark red big —
+  and `vfx.play_ability` adds the themed flourish (frenzy plays the
+  12-frame `Assets/Skills/Frenzy/` claw-slash pack once over the
+  struck enemy via `play_frenzy_claw`, lifted `FRENZY_LIFT` (16px =
+  half a block) above the cell-diamond anchor so it sits at torso
+  height, rotated to the attack angle, and depth-sorted at the
+  target's own z_index (above the enemy, under anything in front),
+  falling back to the procedural crimson slash when the pack is
+  missing; phlegm lobbed projectile, drowsiness staggered Z's + blue
+  pulse, sacrifice self-flash). `combatant_defeated` spawns death wisps. Time spent
   is NOT a FloatText: `_consume_action_time` calls
   `vfx.play_time_cost(cost, player)`, which floats a "-N"/"+N"
   sprite group (minus/plus symbol + `time numbers/` digits chained
@@ -846,12 +854,10 @@ bullets below.
   Q cycles Normal -> Build -> Creation -> Administration -> Normal
   (owned by FloorEditor's `_unhandled_input`, gated by
   `_mode_cycle_blocked` — combat + open panels/chat/editors);
-  F remains a Build <-> Creation shortcut, E enters Administration
-  from Creation (alias for Q) and is the Build-Mode catalog key
-  (`CatalogPanel.CATALOG_KEY`), and Escape always returns to Normal
-  from any mode (editor sub-panels consume the first Escape to close
-  themselves). In Administration, F steps back to Creation only;
-  Q/Escape go straight to Normal. Leaving Build Mode exits.
+  E enters Administration from Creation (alias for Q) and is the
+  Build-Mode catalog key (`CatalogPanel.CATALOG_KEY`), and Escape
+  always returns to Normal from any mode (editor sub-panels consume
+  the first Escape to close themselves). Leaving Build Mode exits.
   While active: player movement and BlockPlacementController input are
   blocked via `FloorEditor.any_active()`, neighborhood hiding/de-emphasis
   are suspended so every room shows, and a blueprint pass hides room
@@ -1001,7 +1007,11 @@ bullets below.
   ally cell and EACH enemy `place_at_world`s its own marked enemy
   cell (pool order = spawn order; extras keep positions) before
   combatants capture their start cells; empty/unusable marks keep
-  legacy positions. Clicking a room with no battle tool armed opens
+  legacy positions. `_dedupe_battle_start_cells` then guarantees
+  unique start cells (the player keeps its cell; a duplicated foe
+  bumps to the nearest free standable cell) so `add_combatant`
+  can't reject a stacked roster restore or edge-case mark. Clicking
+  a room with no battle tool armed opens
   the room inspector, which in admin mode also shows a "Hostile
   Room" checkbox (`FloorRoomSpec.hostile` via
   `FloorManager.set_room_hostile`) and an "Enemies…" button; R opens
@@ -1014,17 +1024,30 @@ bullets below.
   the same id count toward it (`""`-id foes map to slime). `EnemyCatalog` (Scripts/Combat) defines spawnable types
   (slime, crawler, baby green slime, baby white slime: display name,
   art root, HP, plus optional `attack_range`/`attack_damage`/
-  `move_budget`/`ai`/`heal_amount`/`heal_every` combat fields —
-  absent fields keep the melee defaults). The baby green slime
+  `attacks_per_turn`/`move_budget`/`ai`/`heal_amount`/`heal_every`
+  combat fields — absent fields keep the melee defaults). Combat
+  stats resolve through `_foe_catalog_id`, so `""`-id foes (prototype
+  spawns, bare `spawn_enemy_at`) get the SLIME def. The slime
+  (`SLIME`) flurries: `attack_damage` 4 x `attacks_per_turn` 2 —
+  `enemy_take_turn`'s default branch loops swings while range+LOS
+  hold (`act_used` only gates the first; the resolver never rejects
+  on it). The baby green slime
   (`GREEN_SLIME`) is a ranged hit-and-run foe (range 3, 1 dmg, 3-cell
   budget, `ai: hit_and_run` — `_hit_and_run_turn` closes to the
   FARTHEST reachable cell inside attack range, attacks, then
   retreats to the farthest reachable cell; both BFS runs use the
-  REMAINING move allowance). The baby white slime (`WHITE_SLIME`) is
-  a support foe (`ai: support`, range 2, 1 dmg): every `heal_every`
-  (2) own turns `_support_turn` heals the most wounded living ally
-  for `heal_amount` (2) via `_support_heal` (+ green heal number),
-  then approaches to the farthest in-range cell and attacks. Cadence
+  REMAINING move allowance). `_enemy_retreat_move` is smart: it only
+  fires when the player could close to melee before the enemy's next
+  turn (dist - player `move_budget` <= 1) AND the best cell gains at
+  least `KITE_MIN_GAIN` (2) cells of separation — small shuffles
+  waste the next approach, so the foe holds and attacks again.
+  The baby white slime (`WHITE_SLIME`) is
+  a support foe (`ai: support`, range 2, 1 dmg, 2-cell budget):
+  on its first own turn and every `heal_every`
+  (2) turns after, `_support_turn` heals the most wounded living ally
+  for `heal_amount` (4) via `_support_heal` (+ green heal number),
+  then approaches to the farthest in-range cell, attacks, and
+  retreats via the same smart-kite rule. Cadence
   reads `Combatant.turns_taken`, incremented in
   `CombatSession._advance_turn` each time a turn begins. `resolver.
   attack` takes optional `max_range`/`base_damage` params (defaults =

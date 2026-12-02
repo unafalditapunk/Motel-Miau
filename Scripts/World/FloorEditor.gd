@@ -14,10 +14,9 @@ extends Node2D
 ##
 ## Mode flow: Q cycles Normal -> Build Mode (BlockPlacementController
 ## construction_mode) -> Creation Mode -> Administration Mode ->
-## Normal; F is a Build <-> Creation shortcut and E still enters
-## Administration from Creation. Escape always returns to Normal
-## (Build Mode included); inside Administration, F steps back to
-## Creation only. Leaving Build Mode exits Creation Mode entirely.
+## Normal, and E still enters Administration from Creation. Escape
+## always returns to Normal (Build Mode included). Leaving Build
+## Mode exits Creation Mode entirely.
 ## Player movement and object placement are blocked via
 ## FloorEditor.any_active() checks in Player and
 ## BlockPlacementController.
@@ -237,6 +236,8 @@ var _room_panel_enemies: Button
 ## being edited; _enemy_spins maps enemy id -> SpinBox.
 var _enemy_panel_layer: CanvasLayer
 var _enemy_panel: PanelContainer
+var _enemy_scroll: ScrollContainer
+var _enemy_box: VBoxContainer
 var _enemy_panel_info: Label
 var _enemy_panel_status: Label
 var _enemy_panel_apply: Button
@@ -538,12 +539,17 @@ func _build_enemy_panel() -> void:
 	_enemy_panel = PanelContainer.new()
 	PixelUi.style_panel(_enemy_panel)
 	_enemy_panel.set_anchors_preset(Control.PRESET_CENTER)
-	_enemy_panel.position = Vector2(-140.0, -80.0)
-	_enemy_panel.custom_minimum_size = Vector2(280.0, 0.0)
+	_enemy_panel.custom_minimum_size = Vector2(292.0, 0.0)
 	_enemy_panel_layer.add_child(_enemy_panel)
-	var box := VBoxContainer.new()
-	box.add_theme_constant_override(&"separation", 6)
-	_enemy_panel.add_child(box)
+	_enemy_scroll = ScrollContainer.new()
+	_enemy_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_enemy_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_enemy_panel.add_child(_enemy_scroll)
+	_enemy_box = VBoxContainer.new()
+	_enemy_box.add_theme_constant_override(&"separation", 6)
+	_enemy_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_enemy_scroll.add_child(_enemy_box)
+	var box := _enemy_box
 	var title := Label.new()
 	title.text = "Room Enemies"
 	PixelUi.style_label(title, PixelUi.TEXT_COLOR, 12)
@@ -604,6 +610,7 @@ func _build_enemy_panel() -> void:
 	PixelUi.style_button(close, true)
 	close.pressed.connect(_close_enemy_panel)
 	buttons.add_child(close)
+	get_viewport().size_changed.connect(_fit_enemy_panel)
 	_enemy_panel_layer.visible = false
 
 func _enemy_panel_is_open() -> bool:
@@ -647,6 +654,25 @@ func _open_enemy_panel(room: Room) -> void:
 	else:
 		_enemy_panel_apply.disabled = false
 	_enemy_panel_layer.visible = true
+	_fit_enemy_panel.call_deferred()
+
+## Sizes the scroll viewport to the content (capped at ~75% of the
+## window height) and re-centers the panel on the screen. Runs deferred
+## from _open_enemy_panel and on viewport resize.
+func _fit_enemy_panel() -> void:
+	if _enemy_panel == null or _enemy_scroll == null or _enemy_box == null:
+		return
+	if not _enemy_panel_layer.visible:
+		return
+	var viewport_h := get_viewport().get_visible_rect().size.y
+	var max_scroll := maxf(80.0, viewport_h * 0.75)
+	var content_h := _enemy_box.get_combined_minimum_size().y
+	_enemy_scroll.custom_minimum_size = Vector2(0.0, minf(content_h, max_scroll))
+	var panel_size := _enemy_panel.get_combined_minimum_size()
+	_enemy_panel.offset_left = -panel_size.x * 0.5
+	_enemy_panel.offset_right = panel_size.x * 0.5
+	_enemy_panel.offset_top = -panel_size.y * 0.5
+	_enemy_panel.offset_bottom = panel_size.y * 0.5
 
 func _on_enemy_panel_apply() -> void:
 	var room := _enemy_panel_room
@@ -698,16 +724,12 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event is InputEventKey:
 		var key_event := event as InputEventKey
 		# Q cycles Normal -> Build -> Creation -> Administration ->
-		# Normal and Esc returns to Normal from Build Mode; F remains
-		# the Build -> Creation shortcut. Play Mode has no creation
-		# shortcut and combat owns the keyboard.
+		# Normal and Esc returns to Normal from Build Mode. Play Mode
+		# has no creation shortcut and combat owns the keyboard.
 		if key_event.pressed and not key_event.echo \
 				and not _mode_cycle_blocked():
 			var keycode := key_event.physical_keycode
-			if keycode == KEY_F and _construction_mode_active():
-				enter()
-				get_viewport().set_input_as_handled()
-			elif keycode == KEY_Q:
+			if keycode == KEY_Q:
 				if _construction_mode_active():
 					enter()
 				else:
@@ -753,9 +775,6 @@ func _handle_editor_key(keycode: Key) -> void:
 			# inside it E is the enemy-cells tool (handled by
 			# _handle_admin_key).
 			_enter_admin_mode()
-			get_viewport().set_input_as_handled()
-		KEY_F:
-			exit()
 			get_viewport().set_input_as_handled()
 		KEY_ESCAPE:
 			# Escape leaves every mode at once — back to Normal.
@@ -1071,7 +1090,7 @@ func _toggle_portal_tool() -> void:
 ## Entering Administration Mode keeps Creation Mode active but swaps
 ## the blueprint for the plain room view plus two battle-start tools:
 ## H marks ally cells, E marks enemy cells (room-local, persisted on
-## the FloorRoomSpec). Q/Esc return to Normal Mode, F to Creation.
+## the FloorRoomSpec). Q/Esc return to Normal Mode.
 func _enter_admin_mode() -> void:
 	if admin_active:
 		return
@@ -1086,7 +1105,7 @@ func _enter_admin_mode() -> void:
 	_close_portal_panel()
 	_close_enemy_panel()
 	_apply_view_visibility()
-	_set_notice("Administration Mode — [H] ally cells  [E] enemy cells  [R] enemies  [Q/Esc] normal  [F] creation")
+	_set_notice("Administration Mode — [H] ally cells  [E] enemy cells  [R] enemies  [Q/Esc] normal")
 
 func _exit_admin_mode() -> void:
 	if not admin_active:
@@ -1120,11 +1139,8 @@ func _handle_admin_key(keycode: Key) -> void:
 			get_viewport().set_input_as_handled()
 		KEY_Q, KEY_ESCAPE:
 			# Q cycles Administration -> Normal; Escape always means
-			# Normal. F steps back to Creation Mode only.
+			# Normal.
 			_exit_to_normal()
-			get_viewport().set_input_as_handled()
-		KEY_F:
-			_exit_admin_mode()
 			get_viewport().set_input_as_handled()
 
 func _set_admin_tool(new_tool: Tool) -> void:
@@ -1982,7 +1998,7 @@ func _update_hud() -> void:
 		return
 	var lines: Array[String] = []
 	if admin_active:
-		lines.append("ADMINISTRATION MODE  [V] %s view  [H] ally cells  [E] enemy cells  [R] enemies  [B] overview  [F] creation  [Q/Esc] normal" % (
+		lines.append("ADMINISTRATION MODE  [V] %s view  [H] ally cells  [E] enemy cells  [R] enemies  [B] overview  [Q/Esc] normal" % (
 			"blueprint" if admin_blueprint else "rooms"))
 		if tool == Tool.BATTLE_ALLY:
 			lines.append("[H] ally tool  LMB: %s ally start cell" % _battle_cell_action(FloorManager.BATTLE_TEAM_ALLY))
@@ -1991,7 +2007,7 @@ func _update_hud() -> void:
 		else:
 			lines.append("[H] ally start cells  [E] enemy start cells — battles pick a random marked cell per side")
 	else:
-		lines.append("CREATION MODE  [V] %s view  [Q/E] administration  [F] build  [Esc] normal  [B] overview  [MMB-drag/WASD] pan" % (
+		lines.append("CREATION MODE  [V] %s view  [Q/E] administration  [Esc] normal  [B] overview  [MMB-drag/WASD] pan" % (
 			"grid" if view_mode == ViewMode.GRID else "rooms"))
 	if not admin_active:
 		if tool == Tool.CREATE_ROOM:

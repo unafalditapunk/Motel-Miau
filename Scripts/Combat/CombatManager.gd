@@ -19,6 +19,12 @@ const PLAYER_TEAM := &"players"
 const ENEMY_TEAM := &"enemies"
 const PLAYER_HP := 20
 const MOVE_BUDGET := 4
+## Player-only movement cap (cells per turn). Enemies keep MOVE_BUDGET
+## as their catalog default.
+const PLAYER_MOVE_BUDGET := 3
+## Minimum separation gain (cells) required for a hit-and-run
+## retreat — smaller shuffles waste the next turn's approach.
+const KITE_MIN_GAIN := 2
 ## Seconds the player has per turn before the turn auto-ends.
 ## Displayed by the hourglass UI; -1 = no active countdown.
 const TURN_TIME_SECONDS := 15.0
@@ -603,6 +609,10 @@ func _begin_encounter(room: Room) -> bool:
 	# Administration Mode marks: relocate both combatants onto random
 	# marked cells BEFORE the combatants capture their start cells.
 	_apply_battle_start_cells(room)
+	# Stacked roster restores or edge-case marks can still leave two
+	# combatants sharing a cell — add_combatant would reject the
+	# second, so dedupe before registration.
+	_dedupe_battle_start_cells(room)
 	# Battle intro: all sprites drop onto their start cells.
 	if vfx != null:
 		vfx.play_drop_in(player)
@@ -612,7 +622,7 @@ func _begin_encounter(room: Room) -> bool:
 	session.setup(combat_grid)
 	_player_combatant = Combatant.new(PLAYER_ID, "You", PLAYER_TEAM,
 		_player_world_cell(), PLAYER_HP, player.elevation,
-		player.height_units, MOVE_BUDGET, player.max_step_height)
+		player.height_units, PLAYER_MOVE_BUDGET, player.max_step_height)
 	# Per-encounter skillset: equipped ∩ unlocked, temp effects die
 	# with the combatant on teardown.
 	_player_combatant.skillset = CombatSkillset.from_progression(
@@ -628,7 +638,7 @@ func _begin_encounter(room: Room) -> bool:
 		var foe_id: StringName = ENEMY_ID if i == 0 \
 			else StringName("enemy_%d" % (i + 1))
 		foe.combatant_id = foe_id
-		var foe_def := EnemyCatalog.def(foe.enemy_id)
+		var foe_def := EnemyCatalog.def(_foe_catalog_id(foe))
 		var foe_combatant := Combatant.new(foe_id, foe.display_name,
 			ENEMY_TEAM, foe.world_cell, foe.max_hp, foe.elevation,
 			foe.height_units,
@@ -790,7 +800,10 @@ func _combat_feedback(actor: Combatant, target: Combatant,
 	match ability_id:
 		&"frenzy":
 			impact_color = Color(1.0, 0.4, 0.3)
-			slash_color = Color(1.0, 0.35, 0.3)
+			# The claw-slash pack (CombatVfx.play_frenzy_claw) is the
+			# attack visual — skip the procedural slash so they
+			# don't double up.
+			skip_slash = true
 		&"putrid_phlegm":
 			impact_color = Color(0.55, 0.95, 0.4)
 			slash_color = impact_color
@@ -1492,7 +1505,7 @@ func enemy_take_turn(enemy_id: StringName = &"") -> void:
 	# Catalog-driven attack profile: range/damage default to the
 	# classic melee attack; ai selects the movement behavior.
 	var foe := _combatant_node(cid) as CombatEnemy
-	var def := EnemyCatalog.def(foe.enemy_id) if foe != null else {}
+	var def := EnemyCatalog.def(_foe_catalog_id(foe)) if foe != null else {}
 	var attack_range := int(def.get("attack_range", 1))
 	var attack_damage := int(def.get("attack_damage",
 		CombatActionResolver.ATTACK_DAMAGE))
@@ -1506,8 +1519,27 @@ func enemy_take_turn(enemy_id: StringName = &"") -> void:
 			var dest := _enemy_best_move(ec)
 			if dest != ec.cell:
 				resolver.move(cid, dest)
-		if _enemy_can_attack(ec, attack_range):
-			resolver.attack(cid, PLAYER_ID, attack_range, attack_damage)
+		# Flurry: catalog attacks_per_turn extra swings. act_used only
+		# gates the FIRST swing (_enemy_can_attack); the resolver
+		# itself never rejects on act_used, so follow-ups just need
+		# range+LOS re-checked each swing.
+		var flurry := maxi(1, int(def.get("attacks_per_turn", 1)))
+		for i in flurry:
+			if session == null \
+					or session.state != CombatSession.State.ACTIVE \
+					or _player_combatant == null \
+					or not _player_combatant.is_alive():
+				break
+			if i == 0:
+				if not _enemy_can_attack(ec, attack_range):
+					break
+			elif not _enemy_can_attack(ec, attack_range, false):
+				break
+			var res := resolver.attack(cid, PLAYER_ID, attack_range,
+				attack_damage)
+			if not bool(res.get("ok", false)) \
+					or bool(res.get("target_defeated", false)):
+				break
 	s.end_turn()
 
 ## Id of the first living enemy-team combatant (registration order),
@@ -1520,10 +1552,12 @@ func _first_enemy_combatant_id() -> StringName:
 			return c.id
 	return &""
 
-func _enemy_can_attack(ec: Combatant, attack_range := 1) -> bool:
+func _enemy_can_attack(ec: Combatant, attack_range := 1,
+		require_unused := true) -> bool:
 	if ec == null or _player_combatant == null:
 		return false
-	if ec.act_used or not _player_combatant.is_alive():
+	if (require_unused and ec.act_used) \
+			or not _player_combatant.is_alive():
 		return false
 	var dist := CombatGrid.get_distance(ec.cell, _player_combatant.cell)
 	if dist < 1 or dist > attack_range:
@@ -1595,14 +1629,15 @@ func _enemy_standoff_move(ec: Combatant, attack_range: int) -> Vector2i:
 		return best
 	return _enemy_best_move(ec)
 
-## Support enemy turn: every heal_every-th own turn, patch the most
-## wounded living ally (never self) for heal_amount HP, then fight —
+## Support enemy turn: on its FIRST own turn and every heal_every-th
+## after that, patch the most wounded living ally (never self) for
+## heal_amount HP, then fight —
 ## approach to the farthest in-range cell and attack like normal.
 func _support_turn(ec: Combatant, cid: StringName,
 		attack_range: int, attack_damage: int,
 		heal_amount: int, heal_every: int) -> void:
 	if heal_every > 0 and ec.turns_taken > 0 \
-			and ec.turns_taken % heal_every == 0:
+			and (ec.turns_taken - 1) % heal_every == 0:
 		_support_heal(ec, heal_amount)
 	if not _enemy_can_attack(ec, attack_range):
 		var dest := _enemy_standoff_move(ec, attack_range)
@@ -1610,6 +1645,7 @@ func _support_turn(ec: Combatant, cid: StringName,
 			resolver.move(cid, dest)
 	if _enemy_can_attack(ec, attack_range):
 		resolver.attack(cid, PLAYER_ID, attack_range, attack_damage)
+		_enemy_retreat_move(ec)
 
 ## Heals the living enemy-team ally (excluding the caster) missing
 ## the most HP, clamped by heal(). No wounded ally = no-op.
@@ -1633,18 +1669,29 @@ func _support_heal(ec: Combatant, heal_amount: int) -> void:
 
 ## Retreat step for hit-and-run enemies: the reachable cell with the
 ## GREATEST Chebyshev distance from the player, ties -> lowest move
-## cost. Stays put when nothing reachable improves the separation.
+## cost. Two smart-kiting guards keep it from fleeing for nothing:
+## - it only moves when the player could actually close to melee
+##   before the enemy's next turn (dist - player move budget <= 1) —
+##   against a slow player the slime keeps its firing position;
+## - it only moves when the best cell gains at least KITE_MIN_GAIN
+##   cells of separation — a 1-cell shuffle just wastes the approach
+##   next turn, so the slime holds and attacks again instead.
 func _enemy_retreat_move(ec: Combatant) -> void:
 	if _player_combatant == null:
+		return
+	var gap := CombatGrid.get_distance(ec.cell, _player_combatant.cell) \
+		- _player_combatant.move_budget
+	if gap > 1:
 		return
 	var remaining := ec.move_budget - ec.move_cells_used
 	if remaining <= 0:
 		return
+	var start_dist := CombatGrid.get_distance(ec.cell, _player_combatant.cell)
 	var reachable := combat_grid.get_reachable_cells(ec.cell,
 		ec.elevation, remaining, ec.height, ec.max_step_height,
 		_blocked_for(ec.id))
 	var best := ec.cell
-	var best_dist := CombatGrid.get_distance(ec.cell, _player_combatant.cell)
+	var best_dist := start_dist
 	var best_cost := 0
 	for cell in reachable:
 		var dist := CombatGrid.get_distance(cell, _player_combatant.cell)
@@ -1654,7 +1701,7 @@ func _enemy_retreat_move(ec: Combatant) -> void:
 			best = cell
 			best_dist = dist
 			best_cost = cost
-	if best != ec.cell:
+	if best != ec.cell and best_dist - start_dist >= KITE_MIN_GAIN:
 		resolver.move(ec.id, best)
 
 # ------------------------------------------------------------------
@@ -2104,10 +2151,25 @@ func player_use_ability(ability_id: StringName,
 		var def := AbilityCatalog.ability(ability_id)
 		if int(def.get("damage", 0)) > 0:
 			_pending_ability_fx = ability_id
+		# Snapshot the target's VFX anchors BEFORE resolving: a
+		# killing blow ends the encounter synchronously inside
+		# use_ability — teardown nulls session/_player_combatant
+		# and strips foe combatant_ids, so a post-resolve lookup
+		# would collapse the flourish onto the caster.
+		var fx_pos := Vector2.ZERO
+		var fx_node: Node2D = null
+		if tid != &"":
+			fx_node = _combatant_node(tid)
+			if session != null:
+				var pre_tc := session.get_combatant(tid)
+				if pre_tc != null:
+					fx_pos = _cell_canvas_pos(pre_tc.cell)
+			elif fx_node != null and is_instance_valid(fx_node):
+				fx_pos = fx_node.position
 		result = resolver.use_ability(PLAYER_ID, tid, ability_id)
 		if bool(result.get("ok", false)):
 			_consume_action_time(cost)
-			_play_ability_vfx(ability_id, result)
+			_play_ability_vfx(ability_id, result, tid, fx_pos, fx_node)
 		else:
 			# A rejected use never reaches attack_resolved — don't
 			# let its tint leak into the next attack's feedback.
@@ -2124,7 +2186,9 @@ func player_use_ability(ability_id: StringName,
 ## Themed flourish for a successfully used ability: projectile/Z's/
 ## burst per AbilityCatalog id, plus a red self-damage number for
 ## Little Sacrifice's backlash.
-func _play_ability_vfx(ability_id: StringName, result: Dictionary) -> void:
+func _play_ability_vfx(ability_id: StringName, result: Dictionary,
+		snap_tid: StringName, snap_pos: Vector2,
+		snap_node: Node2D) -> void:
 	if vfx == null or player == null or not is_instance_valid(player):
 		return
 	var caster_pos := _cell_canvas_pos(_player_combatant.cell) \
@@ -2132,7 +2196,12 @@ func _play_ability_vfx(ability_id: StringName, result: Dictionary) -> void:
 	var target_pos := caster_pos
 	var target_node: Node2D = null
 	var tid := StringName(result.get("target_id", &""))
-	if tid != &"":
+	if tid != &"" and tid == snap_tid:
+		# Pre-resolve snapshot: survives a synchronous session
+		# teardown on the killing blow.
+		target_pos = snap_pos if snap_pos != Vector2.ZERO else caster_pos
+		target_node = snap_node
+	elif tid != &"":
 		if session != null:
 			var tc := session.get_combatant(tid)
 			if tc != null:
@@ -2218,6 +2287,55 @@ func _apply_battle_start_cells(room: Room) -> void:
 	# Marked-cell picks moved foes before registration — the layout
 	# caches must see the post-relocation cells.
 	_mark_enemies_dirty()
+
+## Guarantees unique battle-start cells. The player keeps its cell;
+## any foe sharing a taken cell bumps to the nearest free standable
+## room cell. add_combatant rejects duplicates, so without this a
+## stacked roster restore or edge-case mark would silently fail the
+## whole encounter registration.
+func _dedupe_battle_start_cells(room: Room) -> void:
+	if combat_grid == null or room == null or player == null:
+		return
+	var taken := {}
+	taken[_player_world_cell()] = true
+	var moved := false
+	for foe in _combat_enemies:
+		if foe == null or not is_instance_valid(foe):
+			continue
+		if not taken.has(foe.world_cell):
+			taken[foe.world_cell] = true
+			continue
+		var dest := _nearest_free_battle_cell(room, foe.world_cell,
+			foe.height_units, taken)
+		if dest.x < 0:
+			push_warning("CombatManager: no free battle-start cell for foe %d." % foe.instance_id)
+			continue
+		foe.place_at_world(dest, combat_grid.stand_elevation_at(dest))
+		taken[dest] = true
+		_roster_sync(foe)
+		moved = true
+	if moved:
+		_mark_enemies_dirty()
+
+## Closest standable world cell to `from` not in `taken`, scanning the
+## room's cells by Chebyshev distance. Returns Vector2i(-1,-1) when
+## the room has no free cell.
+func _nearest_free_battle_cell(room: Room, from: Vector2i,
+		height: float, taken: Dictionary) -> Vector2i:
+	var best := Vector2i(-1, -1)
+	var best_dist := 1 << 30
+	for y in room.size.y:
+		for x in room.size.x:
+			var world := room.world_cell_coordinates(Vector2i(x, y))
+			if world == from or taken.has(world):
+				continue
+			if not combat_grid.can_stand(world, height):
+				continue
+			var dist := CombatGrid.get_distance(world, from)
+			if dist < best_dist:
+				best_dist = dist
+				best = world
+	return best
 
 ## Standable world cells for a spec's room-local marks, filtered
 ## through the combat grid (blocks, occupancy rules, elevation).

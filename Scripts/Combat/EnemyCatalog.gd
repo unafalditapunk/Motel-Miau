@@ -17,12 +17,15 @@ extends RefCounted
 ##                 (1 = melee adjacency, the classic profile)
 ##   attack_damage int      — damage per hit (absent = the resolver's
 ##                 flat ATTACK_DAMAGE)
+##   attacks_per_turn int   — swings per turn in the default melee AI
+##                 (absent = 1; act_used gates only the first swing)
 ##   move_budget  int        — cells per turn (absent = 4)
 ##   ai           StringName — &"hit_and_run" shoots then retreats to
 ##                 the farthest reachable cell; &"support" heals the
-##                 most wounded living ally every heal_every turns
-##                 (heal_amount HP), then fights like a normal
-##                 attacker; absent = melee approach-and-hold
+##                 most wounded living ally on its first turn and
+##                 every heal_every turns after (heal_amount HP),
+##                 then fights like a normal attacker;
+##                 absent = melee approach-and-hold
 ##   heal_amount  int        — HP restored per support proc
 ##   heal_every   int        — own turns between support procs
 ##
@@ -39,6 +42,9 @@ const ENEMIES := {
 		"display_name": "Slime",
 		"root": "res://Assets/Enemies/baby blue slime",
 		"hp": 8,
+		"attack_damage": 4,
+		"attacks_per_turn": 2,
+		"move_budget": 3,
 	},
 	CRAWLER: {
 		"display_name": "Crawler",
@@ -62,7 +68,7 @@ const ENEMIES := {
 		"attack_damage": 1,
 		"move_budget": 2,
 		"ai": &"support",
-		"heal_amount": 2,
+		"heal_amount": 4,
 		"heal_every": 2,
 	},
 }
