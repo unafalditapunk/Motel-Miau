@@ -38,7 +38,9 @@ class AbilitySlotButton extends Button:
 ## track, and discrete lit segments with a light top edge, colored
 ## green->red by remaining fraction. `fraction` queues a redraw.
 class PixelHpBar extends Control:
-	const SEG := 4.0
+	## Fixed subdivision count — segments widen/narrow with the bar
+	## instead of multiplying at higher zoom.
+	const SEGMENTS := 10
 	const GAP := 1.0
 	var fraction := 1.0:
 		set(v):
@@ -54,17 +56,15 @@ class PixelHpBar extends Control:
 		var fill_col := Color(0.35, 0.9, 0.35).lerp(
 			Color(0.9, 0.25, 0.2), 1.0 - fraction)
 		var highlight := fill_col.lightened(0.4)
-		var total := int(floor((inner.size.x + GAP) / (SEG + GAP)))
-		var lit := int(round(fraction * float(total)))
-		for i in total:
+		var seg_w := (inner.size.x - GAP * (SEGMENTS - 1)) / SEGMENTS
+		var lit := int(round(fraction * float(SEGMENTS)))
+		for i in SEGMENTS:
 			if i >= lit:
 				break
-			var sx := inner.position.x + float(i) * (SEG + GAP)
-			if sx + SEG > inner.end.x:
-				break
-			draw_rect(Rect2(sx, inner.position.y, SEG, inner.size.y),
+			var sx := inner.position.x + float(i) * (seg_w + GAP)
+			draw_rect(Rect2(sx, inner.position.y, seg_w, inner.size.y),
 				fill_col)
-			draw_rect(Rect2(sx, inner.position.y, SEG, 1.0), highlight)
+			draw_rect(Rect2(sx, inner.position.y, seg_w, 1.0), highlight)
 
 const RESULT_SECONDS := 1.4
 ## Battle toolbar: Assets/UI/Sprites/toolbar/toolbar.png is a
@@ -1440,6 +1440,7 @@ func _process(delta: float) -> void:
 			_result.visible = false
 	_update_hourglass(delta)
 	_update_roster()
+	_update_hover_hp()
 
 ## Per-frame hourglass refresh. Three states:
 ##  - player turn: countdown frames (tile000 full … tile015 empty)
@@ -1607,3 +1608,126 @@ func world_cell_at_mouse() -> Vector2i:
 	if grid == null:
 		return Vector2i(-9999, -9999)
 	return grid.screen_to_grid(canvas_pos)
+
+## Floating pixel-art HP bar shown above the combatant under the
+## cursor — same PixelHpBar chrome as the roster previews.
+const HOVER_HP_W := 48.0
+const HOVER_HP_W_MIN := 30.0
+## Head lift scales with the combatant's block height (player
+## height 2 -> 96px, matching TurnCountdown's HEAD_LIFT).
+const HOVER_HP_LIFT_BASE := 48.0
+const HOVER_HP_LIFT_PER_BLOCK := 24.0
+
+var _hover_hp: PixelHpBar = null
+
+func _update_hover_hp() -> void:
+	if _hover_hp == null:
+		_hover_hp = PixelHpBar.new()
+		_hover_hp.set_anchors_preset(Control.PRESET_TOP_LEFT)
+		_hover_hp.size = Vector2(HOVER_HP_W, ROSTER_HP_H)
+		_hover_hp.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_hover_hp.visible = false
+		add_child(_hover_hp)
+	var c := _combatant_at_mouse_cell()
+	var room := manager.player.room \
+		if manager != null and manager.player != null else null
+	var grid := room.grid if room != null else null
+	var in_combat := manager != null and manager.session != null \
+		and manager.session.state == CombatSession.State.ACTIVE
+	if c == null or grid == null or not in_combat:
+		_hover_hp.visible = false
+		return
+	_hover_hp.fraction = float(c.hp) / float(maxi(c.max_hp, 1))
+	var node := _combatant_node(c)
+	# Width tracks VISUAL blocks: enemies report blocks_tall (1 =
+	# mob, 2 = avatar-sized) — Combatant.height is pathing units
+	# and is 2.0 for every foe. ~30px for mobs, 48px for tall ones.
+	# Everything scales by camera zoom to stay sprite-proportional.
+	var blocks := float(c.height)
+	if node is CombatEnemy:
+		blocks = float((node as CombatEnemy).blocks_tall)
+	var zoom := get_viewport().get_canvas_transform().get_scale().x
+	var w := lerpf(HOVER_HP_W_MIN, HOVER_HP_W,
+		clampf((blocks - 1.0) / 1.0, 0.0, 1.0)) * zoom
+	var h := ROSTER_HP_H * zoom
+	_hover_hp.size = Vector2(w, h)
+	var screen := _hover_anchor_screen(c, node)
+	_hover_hp.position = screen + Vector2(-w * 0.5, -h - 4.0 * zoom)
+	_hover_hp.visible = true
+
+## Screen position just above the combatant's sprite top — measured
+## from the actual AnimatedSprite2D frame so 1-block mobs and tall
+## avatars both get a snug fit. Falls back to the cell anchor plus
+## a block-height lift when no sprite is resolvable.
+func _hover_anchor_screen(c: Combatant, node: Node2D) -> Vector2:
+	if node != null:
+		var spr := _combatant_sprite(node)
+		if spr != null:
+			var tex := _sprite_frame_texture(spr)
+			if tex != null:
+				var ts := spr.get_global_transform().get_scale()
+				var frame_h := tex.get_height() * absf(ts.y)
+				var off_y := spr.offset.y * absf(ts.y)
+				var top := spr.global_position.y + off_y \
+					- (frame_h * 0.5 if spr.centered else 0.0)
+				var head_world := Vector2(spr.global_position.x, top)
+				return get_viewport().get_canvas_transform() * head_world
+	var lift := HOVER_HP_LIFT_BASE + c.height * HOVER_HP_LIFT_PER_BLOCK
+	var room := manager.player.room \
+		if manager != null and manager.player != null else null
+	var grid := room.grid if room != null else null
+	if grid == null:
+		return Vector2.ZERO
+	var cell_world := grid.grid_to_screen_position(
+		Vector2(c.cell), c.elevation) + Vector2(0.0, -lift)
+	return get_viewport().get_canvas_transform() * cell_world
+
+## The Node2D backing a combatant: the player node for PLAYER_ID,
+## else the CombatEnemy whose combatant_id matches. Null for
+## combatants with no scene representation (pure-sim fixtures).
+func _combatant_node(c: Combatant) -> Node2D:
+	if manager == null:
+		return null
+	if c.id == CombatManager.PLAYER_ID:
+		return manager.player
+	for e in manager.enemies:
+		if is_instance_valid(e) and e.combatant_id == c.id:
+			return e
+	return null
+
+## The combatant's AnimatedSprite2D — both Player and CombatEnemy
+## name it "Visual"; falls back to any AnimatedSprite2D descendant.
+func _combatant_sprite(node: Node2D) -> AnimatedSprite2D:
+	var spr := node.get_node_or_null("Visual") as AnimatedSprite2D
+	if spr == null:
+		for ch in node.find_children("*", "AnimatedSprite2D", true, false):
+			spr = ch as AnimatedSprite2D
+			break
+	return spr
+
+func _sprite_frame_texture(spr: AnimatedSprite2D) -> Texture2D:
+	if spr.sprite_frames == null:
+		return null
+	var anim := spr.animation
+	if not spr.sprite_frames.has_animation(anim):
+		return null
+	return spr.sprite_frames.get_frame_texture(anim, spr.frame)
+
+## Living combatant nearest the hovered world cell (Chebyshev <= 1
+## so hovering a sprite's overhanging body still counts), or null.
+## The local player is excluded — their HP already lives in the
+## corner orb and turn countdown.
+func _combatant_at_mouse_cell() -> Combatant:
+	if manager == null or manager.session == null:
+		return null
+	var cell := world_cell_at_mouse()
+	var best: Combatant = null
+	var best_dist := 2
+	for c in manager.session.combatants:
+		if not c.is_alive() or c.id == CombatManager.PLAYER_ID:
+			continue
+		var dist := maxi(absi(c.cell.x - cell.x), absi(c.cell.y - cell.y))
+		if dist < best_dist:
+			best_dist = dist
+			best = c
+	return best
