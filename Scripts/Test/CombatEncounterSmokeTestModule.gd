@@ -165,6 +165,11 @@ func _test_encounter_start() -> void:
 	_expect(ec != null and ec.id == CombatManager.ENEMY_ID, "enemy combatant missing")
 	_expect(pc != null and pc.cell == _w(Vector2i(3, 4)), "player combatant cell wrong")
 	_expect(ec != null and ec.cell == _w(Vector2i(5, 5)), "enemy combatant cell wrong")
+	# Lifecycle policy: every encounter starts enemies at max_hp —
+	# enemy HP is encounter-local, never carried between fights.
+	_expect(ec != null and ec.hp == ec.max_hp,
+		"enemy should start at max_hp, got %d/%d"
+		% [ec.hp if ec != null else -1, ec.max_hp if ec != null else -1])
 	_expect(pc != null and pc.team == CombatManager.PLAYER_TEAM
 		and ec != null and ec.team == CombatManager.ENEMY_TEAM, "teams wrong")
 	_expect(_manager.player_turn_active(), "player should move first")
@@ -389,8 +394,34 @@ func _test_defeat_and_cleanup() -> void:
 	_expect(session.state == CombatSession.State.VICTORY
 		and session.winning_team == CombatManager.ENEMY_TEAM,
 		"enemy win should be VICTORY for the enemy team")
-	_expect(_manager.session == null and _manager.enemy == null,
-		"defeat should tear down the encounter")
+	# Defeat: the surviving enemy returns to the world — HP is
+	# encounter-local, so "full HP" needs no restore.
+	_expect(_manager.session == null, "defeat should tear down the encounter")
+	_expect(is_instance_valid(enemy) and not enemy.is_queued_for_deletion(),
+		"surviving enemy should remain in the world after defeat")
+	_expect(_manager.enemy == enemy,
+		"legacy enemy ref should point at the survivor")
+	_expect(enemy.combatant_id == &"",
+		"survivor should be released from its combatant id")
+	# Re-engage the SAME foe: the new encounter must build its
+	# Combatant at max_hp again.
+	_expect(_manager._begin_encounter(_room),
+		"surviving enemy should start a fresh encounter")
+	var session2 := _manager.session
+	var ec2 := _manager.enemy_combatant()
+	if session2 == null or ec2 == null:
+		_expect(false, "re-engagement missing combatants")
+	else:
+		_expect(ec2.hp == ec2.max_hp,
+			"re-engaged enemy should start at max_hp, got %d/%d"
+			% [ec2.hp, ec2.max_hp])
+		# Escape (cancel): survivors also return to the world.
+		session2.end_encounter()
+		_expect(_manager.session == null,
+			"escape should tear down the encounter")
+		_expect(is_instance_valid(enemy) \
+				and _manager.enemies.has(enemy),
+			"surviving enemy should remain after escape")
 	# Defeat never drops a chest — and clears any leftover one or
 	# pending death-anim wait.
 	_expect(_manager._victory_chest == null,
@@ -399,6 +430,15 @@ func _test_defeat_and_cleanup() -> void:
 		"defeat must cancel a pending chest drop")
 	_expect(not CombatManager.any_active(tree), "any_active should clear after defeat")
 	_expect(not _player._world_ui_blocked(), "input should be restored after defeat")
+	# Remove the survivor so the stacked-foe and input-guard tests
+	# see a foe-free room (same removal the death path performs).
+	_manager._roster_remove(enemy)
+	_manager.enemies.erase(enemy)
+	enemy.queue_free()
+	_manager._prune_enemies()
+	_manager._mark_enemies_dirty()
+	_manager._refresh_enemy_ref()
+	_expect(_manager.enemy == null, "enemy ref should clear once foes are gone")
 
 # ------------------------------------------------------------------
 # Stacked foes: battle-start dedupe keeps add_combatant happy

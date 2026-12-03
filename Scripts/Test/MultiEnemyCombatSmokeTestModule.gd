@@ -368,8 +368,10 @@ func _key(keycode: Key) -> InputEventKey:
 
 func _test_green_slime_hit_and_run() -> void:
 	# The movement encounter is still live — end it cleanly first.
+	# Its surviving foe persists now, so clear the room explicitly.
 	if _manager.session != null:
 		_manager.session.end_encounter()
+	_clear_live_enemies()
 	var foe := _manager.spawn_enemy_at(_room, Vector2i(2, 6),
 		EnemyCatalog.GREEN_SLIME)
 	_expect(foe != null, "green slime should spawn")
@@ -425,6 +427,9 @@ func _test_green_slime_hit_and_run() -> void:
 func _test_white_slime_support() -> void:
 	if _manager.session != null:
 		_manager.session.end_encounter()
+	# The cancelled green-slime fight leaves its survivor behind —
+	# clear it so white/blue are the only combatants.
+	_clear_live_enemies()
 	# White support slime west, blue melee slime south — both join.
 	var white := _manager.spawn_enemy_at(_room, Vector2i(1, 6),
 		EnemyCatalog.WHITE_SLIME)
@@ -477,6 +482,19 @@ func _test_white_slime_support() -> void:
 
 func _combatant(id: StringName) -> Combatant:
 	return _manager.session.get_combatant(id) if _manager.session != null else null
+
+## Removes every live foe the way the death path does. Surviving
+## enemies now persist after encounter teardown (lifecycle policy),
+## so tests that cancel a fight and need a foe-free room must clear
+## them explicitly.
+func _clear_live_enemies() -> void:
+	for foe in _manager.enemies.duplicate():
+		if is_instance_valid(foe):
+			_manager._roster_remove(foe)
+			_manager.enemies.erase(foe)
+			foe.queue_free()
+	_manager._prune_enemies()
+	_manager._mark_enemies_dirty()
 
 # ------------------------------------------------------------------
 # Encounter with two enemies

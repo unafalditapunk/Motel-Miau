@@ -317,3 +317,41 @@ func _run_checks() -> void:
 		"deleted floor's roster bucket survived")
 	_expect(_manager._enemy_roster.has(&"floor_a"),
 		"active floor's roster bucket was pruned")
+
+	# --- Lifecycle: restored enemies fight at full HP ---
+	# HP is encounter-local — a floor-switch restore rebuilds the
+	# foe node (which has no HP field), so every Combatant must open
+	# at max_hp. Re-engage room_a0's restored foes to prove it.
+	var room_a0_final := _room_world.get_room(Vector2i(0, 0))
+	_expect(room_a0_final != null, "room_a0 missing for re-engage")
+	if room_a0_final != null:
+		_player.room = room_a0_final
+		_player.block_layer = room_a0_final.block_layer
+		_player.room_world = _room_world
+		_player.room_size = room_a0_final.size
+		_player.place_at(Vector2i(2, 1), 0.0)
+		_expect(_manager._can_interact(),
+			"restored foes should offer an interact prompt")
+		if _manager.try_interact():
+			var session := _manager.session
+			var all_full := session != null
+			if session != null:
+				for c in session.combatants:
+					if c.team == CombatManager.ENEMY_TEAM \
+							and c.hp != c.max_hp:
+						all_full = false
+			_expect(all_full,
+				"restored enemies should all start at max_hp")
+			if session != null:
+				session.end_encounter()
+		else:
+			_expect(false, "try_interact failed against restored foes")
+
+	# --- Restart semantics: the roster is in-memory only ---
+	# A fresh CombatManager (process restart) holds no enemy state;
+	# the spawn director repopulates purely from enemy_spawns.
+	var reboot := CombatManager.new()
+	root.add_child(reboot)
+	_expect(reboot._enemy_roster.is_empty(),
+		"fresh manager should start with an empty enemy roster")
+	reboot.queue_free()

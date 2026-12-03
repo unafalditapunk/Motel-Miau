@@ -327,8 +327,9 @@ Turn-based combat lives in `Scripts/Combat/`:
   points at the active pack (`baby blue slime`); `FALLBACK_ROOT`
   (grey-bull avatar + red tint) covers missing art. Attack/hit/death
   clips are triggered by CombatManager's attack_resolved hook and
-  queue behind any in-flight walk slide; death_pending defers
-  teardown's queue_free until the clip finishes.
+  queue behind any in-flight walk slide; death_pending nodes free
+  themselves when the clip finishes (teardown never queue_frees
+  foes — survivors stay in the world).
 - Ambient wander: `spawn_prototype_enemy`/`summon_enemy_in_front`
   sets `wander_enabled`; `CombatManager._update_wander` (in
   `_process`) then hops ONE eligible enemy every ~2.5–5s to a
@@ -459,17 +460,22 @@ Turn-based combat lives in `Scripts/Combat/`:
   elevation, so the player can't walk through or over it; the
   blocker releases in `_exit_tree`, covering collect/floor-switch/
   teardown cleanup automatically.
-- Floor switches force-end any active encounter and despawn every
-  enemy NODE, but the in-memory enemy roster
+- Enemy lifecycle policy: world state is only ALIVE or DEFEATED.
+  Enemy HP is encounter-local (it lives on the Combatant, which
+  dies with the session) — every encounter builds each foe's
+  Combatant at `max_hp`, so victory/defeat/escape (floor switch
+  included) all return survivors to the world at full HP with no
+  restore step. Defeated foes lose their roster record on
+  `combatant_defeated` and never return for the session. Floor
+  switches force-end any active encounter and despawn every enemy
+  NODE, but the in-memory enemy roster
   (`CombatManager._enemy_roster`: floor_id → room_coordinates →
   {living records of instance_id/enemy_id/local
   cell/elevation/facing}) preserves them — `_on_floor_switched`
   rebuilds the NEW floor's set via `_restore_roster` against the
   rematerialized rooms (cells re-validated, never silently
   relocated; invalid records warn+skip). Death removes the record
-  (`_on_attack_resolved` → `_roster_remove`), so defeated enemies
-  stay dead; teardown/floor-switch despawns keep records for living
-  foes. `_prune_enemies` drops foes whose room was deleted (record
+  (`_on_attack_resolved` → `_roster_remove`). `_prune_enemies` drops foes whose room was deleted (record
   included) while queued-for-deletion foes keep theirs; `_prune_roster`
   (per-frame via `_update_enemy_spawns`) drops buckets for deleted/
   recreated floors and, on the active floor, deleted rooms. Phase 1

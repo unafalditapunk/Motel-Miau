@@ -556,7 +556,8 @@ func _can_interact() -> bool:
 func _blocking_modal() -> bool:
 	var tree := get_tree()
 	return FloorPanel.any_open(tree) or AvatarPanel.any_open(tree) \
-			or DisciplinePanel.any_open(tree) or DebugChat.any_open(tree) \
+			or DisciplinePanel.any_open(tree) or InventoryPanel.any_open(tree) \
+			or DebugChat.any_open(tree) \
 			or FloorEditor.any_active(tree) or TransitionOverlay.any_active(tree)
 
 func _modal_open() -> bool:
@@ -982,16 +983,22 @@ func _teardown_session() -> void:
 	turn_time_left = -1.0
 	highlights.grid = null
 	highlights.clear()
-	# Every enemy that fought despawns with the encounter (prototype
-	# enemies are never persisted). A playing death clip frees itself
-	# on finish; freeing now would cut it off mid-animation. Enemies
-	# in OTHER rooms were never pulled in and keep wandering.
+	# Enemy lifecycle policy: HP is encounter-local (the Combatant
+	# dies with the session), so a survivor simply stays in `enemies`
+	# and keeps wandering — the next encounter builds its Combatant
+	# at max_hp. The roster already mirrors every move/attack/
+	# relocation/facing change, so no extra sync is needed here (and
+	# none is safe: floor-switch teardown runs after active_floor
+	# already points at the NEW floor). Defeated foes already lost
+	# their roster record on combatant_defeated; death_pending nodes
+	# free themselves when the clip ends and no-anim kills are
+	# already queued — drop both from tracking now.
 	for foe in _combat_enemies:
-		if is_instance_valid(foe):
-			if not foe.death_pending:
-				foe.queue_free()
+		if not is_instance_valid(foe):
+			continue
+		foe.combatant_id = &""
+		if foe.death_pending or foe.is_queued_for_deletion():
 			enemies.erase(foe)
-			foe.combatant_id = &""
 	_combat_enemies.clear()
 	_foe_combatants.clear()
 	_refresh_enemy_ref()
