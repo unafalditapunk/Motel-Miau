@@ -59,7 +59,8 @@ func _unhandled_input(event: InputEvent) -> void:
 	# Floor switching mid-edit would invalidate the editor's room refs;
 	# Creation Mode owns the keyboard until it exits. An active combat
 	# encounter locks floor changes too.
-	if FloorEditor.any_active(get_tree()) or CombatManager.any_active(get_tree()):
+	if FloorEditor.any_active(get_tree()) or CombatManager.any_active(get_tree()) \
+			or InventoryPanel.any_open(get_tree()):
 		return
 	toggle()
 	get_viewport().set_input_as_handled()

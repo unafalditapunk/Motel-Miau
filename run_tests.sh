@@ -47,6 +47,9 @@ TESTS=(
     AdministrationSmokeTest
     EnemyRosterSmokeTest
     HostileSpawnSmokeTest
+    InventorySmokeTest
+    InventoryPersistenceSmokeTest
+    InventoryPanelSmokeTest
 )
 
 if [ -n "$FILTER" ]; then

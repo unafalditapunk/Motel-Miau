@@ -10,6 +10,7 @@ const DEBUG_HUD_SCRIPT := preload("res://Scripts/Debug/DebugHud.gd")
 const FLOOR_PANEL_SCRIPT := preload("res://Scripts/UI/FloorPanel.gd")
 const AVATAR_PANEL_SCRIPT := preload("res://Scripts/UI/AvatarPanel.gd")
 const DISCIPLINE_PANEL_SCRIPT := preload("res://Scripts/UI/DisciplinePanel.gd")
+const INVENTORY_PANEL_SCRIPT := preload("res://Scripts/UI/InventoryPanel.gd")
 const DEBUG_CHAT_SCRIPT := preload("res://Scripts/UI/DebugChat.gd")
 const TRANSITION_OVERLAY_SCRIPT := preload("res://Scripts/UI/TransitionOverlay.gd")
 const SAVE_KEY := KEY_F5
@@ -50,6 +51,8 @@ var _floor_panel: FloorPanel
 var _avatar_panel: AvatarPanel
 var _discipline_panel: DisciplinePanel
 var _character_progression: CharacterProgression
+var _inventory: Inventory
+var _inventory_panel: InventoryPanel
 var _floor_editor: FloorEditor
 var _net_manager: MultiplayerManager
 var combat_manager: CombatManager
@@ -129,6 +132,8 @@ func _ready() -> void:
 	_build_floor_panel()
 	_build_avatar_panel()
 	_build_discipline_panel()
+	_build_inventory()
+	_build_inventory_panel()
 	_build_debug_chat()
 	_build_floor_editor()
 	_build_transition_overlay()
@@ -253,6 +258,22 @@ func _build_discipline_panel() -> void:
 	_discipline_panel = DISCIPLINE_PANEL_SCRIPT.new()
 	_discipline_panel.name = "DisciplinePanel"
 	add_child(_discipline_panel)
+
+## Player-owned item storage: ONE Inventory node for the whole
+## session — floor transitions never touch it (character.json lives
+## at the save root, outside every floor dir). _ready loads the
+## saved contents and inventory_changed flushes each mutation.
+func _build_inventory() -> void:
+	_inventory = Inventory.new()
+	_inventory.name = "Inventory"
+	add_child(_inventory)
+
+## I-key inventory grid. Reads the Inventory node live via
+## Inventory.find — no item data is copied into the panel.
+func _build_inventory_panel() -> void:
+	_inventory_panel = INVENTORY_PANEL_SCRIPT.new()
+	_inventory_panel.name = "InventoryPanel"
+	add_child(_inventory_panel)
 
 ## Minecraft-style chat/command line (Enter). Normal Mode only —
 ## /setlevel drives CharacterProgression.
@@ -391,6 +412,11 @@ func _net_client_readonly() -> bool:
 func save_game() -> void:
 	if _net_client_readonly():
 		return
+	# Character data checkpoint: flush() no-ops unless a mutation's
+	# eager write failed — inventory_changed already persists each
+	# change, so this only retries dirty state.
+	if _inventory != null:
+		_inventory.flush()
 	# Dedicated server: F5-style saves cover EVERY dirty floor, not
 	# just the bound world's active floor.
 	if _net_manager != null and _net_manager.dedicated_server:

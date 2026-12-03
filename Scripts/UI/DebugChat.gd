@@ -88,7 +88,8 @@ func _can_open() -> bool:
 			or TransitionOverlay.any_active(get_tree()) \
 			or CombatManager.any_active(get_tree()) \
 			or AvatarPanel.any_open(get_tree()) \
-			or DisciplinePanel.any_open(get_tree()):
+			or DisciplinePanel.any_open(get_tree()) \
+			or InventoryPanel.any_open(get_tree()):
 		return false
 	if _controller == null:
 		_controller = get_tree().get_first_node_in_group(&"block_placement_controller") as BlockPlacementController
@@ -131,11 +132,13 @@ func _run_command(text: String) -> String:
 	var command := parts[0].to_lower()
 	match command:
 		"/help":
-			return "Commands: /setlevel <1-5>, /summon <enemy>, /help"
+			return "Commands: /setlevel <1-5>, /summon <enemy>, /give <item> [count], /help"
 		"/setlevel":
 			return _cmd_setlevel(parts)
 		"/summon":
 			return _cmd_summon(parts)
+		"/give":
+			return _cmd_give(parts)
 		_:
 			return "!Unknown command: %s" % text
 
@@ -158,6 +161,40 @@ func _cmd_summon(parts: Array) -> String:
 	if manager == null:
 		return "!No combat manager found."
 	return manager.summon_enemy_in_front(enemy_id)
+
+## TEMPORARY developer tooling for manual inventory testing —
+## grants catalog items into the session Inventory via
+## Inventory.add_item (capacity/stack rules still apply). This is
+## NOT a loot or pickup system; real acquisition replaces it.
+func _cmd_give(parts: Array) -> String:
+	var inv := Inventory.find(get_tree())
+	if inv == null:
+		return "!No inventory found."
+	if parts.size() < 2 or not ItemCatalog.has(StringName(parts[1])):
+		return "!Usage: /give <item> [count] — items: %s" % _give_usage()
+	var count := 1
+	if parts.size() > 2:
+		if not parts[2].is_valid_int():
+			return "!Count must be a whole number."
+		count = int(parts[2])
+	if count < 1:
+		return "!Count must be at least 1."
+	var item_id := StringName(parts[1])
+	var res := inv.add_item(item_id, count)
+	if not bool(res.get("ok", false)):
+		return "!%s" % String(res.get("reason", "failed"))
+	var added := int(res.get("added", 0))
+	var item_name := ItemCatalog.display_name(item_id)
+	if res.has("remaining"):
+		return "Gave %d %s — inventory full, %d left over." % [
+			added, item_name, int(res["remaining"])]
+	return "Gave %d %s." % [added, item_name]
+
+static func _give_usage() -> String:
+	var names: Array[String] = []
+	for id in ItemCatalog.ids():
+		names.append(String(id))
+	return ", ".join(names)
 
 ## Chat name -> EnemyCatalog id. Catalog ids pass through directly;
 ## "slime" and "baby_blue_slime" are aliases for the blue slime.
@@ -220,7 +257,7 @@ func _completions(head: String, token: String) -> Array[String]:
 	var out: Array[String] = []
 	var lt := token.to_lower()
 	if head == "":
-		for cmd in ["/help", "/setlevel", "/summon"]:
+		for cmd in ["/help", "/setlevel", "/summon", "/give"]:
 			if cmd.begins_with(lt):
 				out.append(cmd)
 		return out
@@ -236,6 +273,9 @@ func _completions(head: String, token: String) -> Array[String]:
 				AbilityCatalog.MUTANT_CURSED).get("max_level", 5))
 			for i in range(1, max_level + 1):
 				options.append(str(i))
+		"/give":
+			for id in ItemCatalog.ids():
+				options.append(String(id))
 	for opt in options:
 		if opt.to_lower().begins_with(lt):
 			out.append(opt)

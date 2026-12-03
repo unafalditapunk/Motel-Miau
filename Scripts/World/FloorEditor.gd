@@ -986,7 +986,8 @@ func _mode_cycle_blocked() -> bool:
 	var tree := get_tree()
 	return CombatManager.any_active(tree) \
 		or FloorPanel.any_open(tree) or AvatarPanel.any_open(tree) \
-		or DisciplinePanel.any_open(tree) or DebugChat.any_open(tree) \
+		or DisciplinePanel.any_open(tree) or InventoryPanel.any_open(tree) \
+		or DebugChat.any_open(tree) \
 		or TransitionOverlay.any_active(tree)
 
 ## Toggles Build Mode (construction_mode) from the Q/Esc cycle.
