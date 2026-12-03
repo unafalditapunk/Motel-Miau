@@ -50,6 +50,7 @@ TESTS=(
     InventorySmokeTest
     InventoryPersistenceSmokeTest
     InventoryPanelSmokeTest
+    MipmapsSmokeTest
 )
 
 if [ -n "$FILTER" ]; then

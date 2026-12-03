@@ -3,15 +3,15 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://gonl4df5st5k"
-path="res://.godot/imported/frame_002.png-7f6ac111cf439451285f5f7b8fdfd312.ctex"
+path="res://.godot/imported/frame_002.png-55761ee41598df41a10fa60d1356f3b4.ctex"
 metadata={
 "vram_texture": false
 }
 
 [deps]
 
-source_file="res://Assets/Characters/canine/husky/animations/Attacking/south-west/frame_002.png"
-dest_files=["res://.godot/imported/frame_002.png-7f6ac111cf439451285f5f7b8fdfd312.ctex"]
+source_file="res://Assets/Characters/canine/husky/animations/Attack/south-west/frame_002.png"
+dest_files=["res://.godot/imported/frame_002.png-55761ee41598df41a10fa60d1356f3b4.ctex"]
 
 [params]
 
@@ -23,7 +23,7 @@ compress/rdo_quality_loss=0.0
 compress/hdr_compression=1
 compress/normal_map=0
 compress/channel_pack=0
-mipmaps/generate=false
+mipmaps/generate=true
 mipmaps/limit=-1
 roughness/mode=0
 roughness/src_normal=""
