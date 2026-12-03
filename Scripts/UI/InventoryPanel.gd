@@ -22,12 +22,28 @@ signal panel_toggled(is_open: bool)
 const TOGGLE_KEY := KEY_I
 const LAYER_INDEX := 67
 const GRID_COLUMNS := 5
-const SLOT_SIZE := 44.0
-const ICON_SIZE := 26.0
-const PANEL_WIDTH := 268.0
-## Must stay under the 360px viewport height — a taller panel clips
-## off-screen top and bottom even though it's anchor-centered.
-const PANEL_HEIGHT := 348.0
+const SLOT_SIZE := 24.0
+const ICON_SIZE := 18.0
+## Corner-widget sizing: ~37% x ~58% of the 640x360 viewport —
+## wider-than-tall was impossible because the full book+hand art
+## is nearly square; this is the smallest size that shows the
+## whole illustration undistorted with readable 24px slots.
+const PANEL_WIDTH := 240.0
+const PANEL_HEIGHT := 208.0
+## Flush to the bottom-left corner — no screen-edge gap.
+const EDGE_MARGIN := 0.0
+## Book chrome: hand_holding_book.png is a 256x256 open-book spread
+## held by a skeleton hand. BOOK_REGION crops only the fully
+## transparent margins (content bbox x9-249/y47-255) so the FULL
+## illustration — pages AND hand — shows undistorted. Within the
+## displayed panel (scale ~1:1) the parchment pages occupy
+## y7-131 and the hand y133-208; the grid is pinned to the page
+## area and the info strips sit on the hand.
+const BOOK_TEX_PATH := "res://Assets/UI/Sprites/inventory book/hand_holding_book.png"
+const BOOK_REGION := Rect2(9.0, 47.0, 240.0, 208.0)
+## The page spread's vertical center in panel coords — the grid
+## wrapper is sized so the 102px grid centers on it (top ~18).
+const PAGE_CENTER_Y := 69.0
 
 var panel_open := false:
 	set(value):
@@ -43,13 +59,11 @@ var panel_open := false:
 			_cancel_drag()
 		panel_toggled.emit(value)
 
-var _root: PanelContainer
+var _root: Panel
+var _bg: TextureRect
 var _grid: GridContainer
-var _info_name: Label
-var _info_desc: Label
-var _info_meta: Label
+var _info_label: Label
 var _status_label: Label
-var _hint_label: Label
 var _controller: BlockPlacementController
 
 ## Selected slot index, -1 = none. Click-select only feeds the
@@ -204,7 +218,6 @@ func _rebuild() -> void:
 	for child in _grid.get_children():
 		child.queue_free()
 	_slot_nodes.clear()
-	_hint_label.text = "[I] close · drag to move · click for info · right-click splits half"
 	if _inv == null:
 		_selected = -1
 		_cancel_drag()
@@ -436,30 +449,31 @@ func _on_slot_right(index: int) -> void:
 		_set_status("!%s" % String(res.get("reason", "failed")), true)
 	_rebuild()
 
+## Single-line info strip on the parchment: controls hint when
+## nothing is selected, otherwise name — description (count/max),
+## trimmed with an ellipsis by the label itself.
 func _show_info(index: int) -> void:
 	if _inv == null or index < 0 or index >= _inv.slots.size():
-		_info_name.text = "Inventory"
-		_info_desc.text = ""
-		_info_meta.text = ""
+		_info_label.text = "[I] close · drag to move · RMB splits half"
+		_info_label.add_theme_color_override(&"font_color",
+			Color(PixelUi.TEXT_DIM, 0.7))
 		return
 	var entry: Variant = _inv.slots[index]
 	if not (entry is Dictionary):
-		_info_name.text = "Empty slot"
-		_info_desc.text = ""
-		_info_meta.text = ""
+		_info_label.text = "[I] close · drag to move · RMB splits half"
+		_info_label.add_theme_color_override(&"font_color",
+			Color(PixelUi.TEXT_DIM, 0.7))
 		return
 	var item_id := StringName(entry.get("item_id", &""))
 	var def := ItemCatalog.def(item_id)
-	_info_name.text = String(def.get("display_name", item_id))
-	_info_desc.text = String(def.get("description", ""))
-	_info_desc.visible = _info_desc.text != ""
-	var parts: Array[String] = []
-	var category := StringName(def.get("category", &""))
-	if category != &"":
-		parts.append(String(category))
-	parts.append("%d / %d" % [int(entry.get("count", 0)),
+	var parts: Array[String] = [String(def.get("display_name", item_id))]
+	var desc := String(def.get("description", ""))
+	if desc != "":
+		parts.append(desc)
+	parts.append("%d/%d" % [int(entry.get("count", 0)),
 		ItemCatalog.stack_max(item_id)])
-	_info_meta.text = " · ".join(parts)
+	_info_label.text = " — ".join(parts)
+	_info_label.add_theme_color_override(&"font_color", PixelUi.TEXT_COLOR)
 
 func _set_status(text: String, is_error: bool) -> void:
 	_status_label.text = text
@@ -502,73 +516,111 @@ func _build_styles() -> void:
 	_slot_drop_style.set_border_width_all(2)
 
 func _build_ui() -> void:
-	_root = PanelContainer.new()
+	# Corner-docked Panel: the book PNG (or the flat PixelUi
+	# fallback) IS the chrome — no PanelContainer/9-patch.
+	_root = Panel.new()
 	_root.name = "InventoryPanelRoot"
-	_root.set_anchors_preset(Control.PRESET_CENTER)
-	_root.anchor_left = 0.5
-	_root.anchor_right = 0.5
-	_root.anchor_top = 0.5
-	_root.anchor_bottom = 0.5
-	_root.offset_left = -PANEL_WIDTH * 0.5
-	_root.offset_top = -PANEL_HEIGHT * 0.5
-	_root.offset_right = PANEL_WIDTH * 0.5
-	_root.offset_bottom = PANEL_HEIGHT * 0.5
+	_root.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	_root.anchor_left = 0.0
+	_root.anchor_right = 0.0
+	_root.anchor_top = 1.0
+	_root.anchor_bottom = 1.0
+	_root.offset_left = EDGE_MARGIN
+	_root.offset_top = -EDGE_MARGIN - PANEL_HEIGHT
+	_root.offset_right = EDGE_MARGIN + PANEL_WIDTH
+	_root.offset_bottom = -EDGE_MARGIN
 	_root.custom_minimum_size = Vector2(PANEL_WIDTH, PANEL_HEIGHT)
-	PixelUi.style_panel(_root)
+	_root.mouse_filter = Control.MOUSE_FILTER_STOP
 	PixelUi.nearest(_root)
 	add_child(_root)
+	_build_background()
 
 	var margin := MarginContainer.new()
-	for side in [&"margin_left", &"margin_right", &"margin_top", &"margin_bottom"]:
-		margin.add_theme_constant_override(side, 6)
+	# Inset keeps the grid on the parchment pages; the bottom
+	# strips land on the skeleton hand (light text + outline).
+	for side in [&"margin_left", &"margin_right"]:
+		margin.add_theme_constant_override(side, 14)
+	margin.add_theme_constant_override(&"margin_top", 8)
+	margin.add_theme_constant_override(&"margin_bottom", 8)
 	_root.add_child(margin)
 
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override(&"separation", 4)
+	vbox.add_theme_constant_override(&"separation", 2)
 	margin.add_child(vbox)
 
-	var title := Label.new()
-	title.text = "Inventory"
-	PixelUi.style_label(title, PixelUi.TEXT_COLOR, 12, true)
-	vbox.add_child(title)
-
-	_hint_label = Label.new()
-	_hint_label.text = "[I] close"
-	PixelUi.style_label(_hint_label, PixelUi.TEXT_DIM, 9, true)
-	vbox.add_child(_hint_label)
-
-	var scroll := ScrollContainer.new()
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	vbox.add_child(scroll)
+	# All 20 slots fit without scrolling. The wrapper's height is
+	# chosen so the 102px grid centers on PAGE_CENTER_Y — the
+	# middle of the parchment spread — keeping every slot on the
+	# pages and clear of the hand below.
+	var grid_wrap := CenterContainer.new()
+	grid_wrap.custom_minimum_size = Vector2(0.0,
+		(PAGE_CENTER_Y - 8.0) * 2.0)
+	grid_wrap.mouse_filter = Control.MOUSE_FILTER_PASS
+	vbox.add_child(grid_wrap)
 
 	_grid = GridContainer.new()
 	_grid.columns = GRID_COLUMNS
-	_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_grid.add_theme_constant_override(&"h_separation", 3)
-	_grid.add_theme_constant_override(&"v_separation", 3)
-	scroll.add_child(_grid)
+	_grid.add_theme_constant_override(&"h_separation", 2)
+	_grid.add_theme_constant_override(&"v_separation", 2)
+	grid_wrap.add_child(_grid)
 
-	_info_name = Label.new()
-	PixelUi.style_label(_info_name, PixelUi.TEXT_COLOR, 11, true)
-	vbox.add_child(_info_name)
+	# Expanding spacer pins the two text strips to the panel's
+	# bottom edge — over the hand, hence light-on-dark styling.
+	var spacer := Control.new()
+	spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vbox.add_child(spacer)
 
-	_info_meta = Label.new()
-	PixelUi.style_label(_info_meta, PixelUi.TEXT_DIM, 9, true)
-	vbox.add_child(_info_meta)
-
-	_info_desc = Label.new()
-	_info_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	PixelUi.style_label(_info_desc, PixelUi.TEXT_DIM, 9)
-	vbox.add_child(_info_desc)
+	_info_label = Label.new()
+	_info_label.custom_minimum_size = Vector2(0.0, 11.0)
+	_info_label.clip_text = true
+	_info_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_info_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_info_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	PixelUi.style_label(_info_label, PixelUi.TEXT_COLOR, 9, true)
+	_count_outline(_info_label)
+	vbox.add_child(_info_label)
 
 	_status_label = Label.new()
-	_status_label.text = ""
-	PixelUi.style_label(_status_label, PixelUi.TEXT_DIM, 9)
+	_status_label.custom_minimum_size = Vector2(0.0, 11.0)
+	_status_label.clip_text = true
+	_status_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_status_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	PixelUi.style_label(_status_label, PixelUi.TEXT_COLOR, 9, true)
+	_count_outline(_status_label)
 	vbox.add_child(_status_label)
 
 	_fit_to_viewport()
 	_build_drag_ghost()
+
+## Book background: AtlasTexture cropped to the illustration's
+## content bbox (BOOK_REGION — transparent margins only, hand
+## included), stretched to the panel. Missing art falls back to
+## the shared flat PixelUi panel stylebox — headless and
+## asset-less runs keep working unchanged.
+func _build_background() -> void:
+	var tex := load(BOOK_TEX_PATH) as Texture2D
+	if tex == null:
+		_root.add_theme_stylebox_override(&"panel",
+			PixelUi.make_panel_stylebox())
+		return
+	# The book art IS the chrome — Panel's default theme stylebox
+	# would draw a dark rounded box behind it, so empty it out.
+	_root.add_theme_stylebox_override(&"panel", StyleBoxEmpty.new())
+	var atlas := AtlasTexture.new()
+	atlas.atlas = tex
+	atlas.region = BOOK_REGION
+	_bg = TextureRect.new()
+	_bg.name = "BookBackground"
+	_bg.texture = atlas
+	_bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_bg.stretch_mode = TextureRect.STRETCH_SCALE
+	_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	PixelUi.nearest(_bg)
+	_root.add_child(_bg)
+	_root.move_child(_bg, 0)
 
 ## The held-stack ghost: a small dark chip with the item icon and
 ## count, parented to the CanvasLayer so it floats above _root and
@@ -613,15 +665,15 @@ func _build_drag_ghost() -> void:
 	_count_outline(_drag_count)
 	box.add_child(_drag_count)
 
-## Keeps the panel centered and inside the viewport, same rule as
-## DisciplinePanel: content can push the combined minimum size past
-## the fixed offsets, so the rect is recomputed on every open.
+## Corner-docked fit: the panel keeps its bottom-left anchors and
+## only shrinks when the viewport is smaller than the widget —
+## same clamp rule as the old centered version, new corner math.
 func _fit_to_viewport() -> void:
 	var vp := get_viewport().get_visible_rect().size
-	var w := minf(PANEL_WIDTH, maxf(vp.x - 16.0, 200.0))
-	var h := minf(PANEL_HEIGHT, maxf(vp.y - 16.0, 200.0))
-	_root.offset_left = -w * 0.5
-	_root.offset_top = -h * 0.5
-	_root.offset_right = w * 0.5
-	_root.offset_bottom = h * 0.5
+	var w := minf(PANEL_WIDTH, maxf(vp.x - 16.0, 160.0))
+	var h := minf(PANEL_HEIGHT, maxf(vp.y - 16.0, 110.0))
+	_root.offset_left = EDGE_MARGIN
+	_root.offset_top = -EDGE_MARGIN - h
+	_root.offset_right = EDGE_MARGIN + w
+	_root.offset_bottom = -EDGE_MARGIN
 	_root.custom_minimum_size = Vector2(w, h)

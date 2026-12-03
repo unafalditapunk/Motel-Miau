@@ -203,11 +203,11 @@ func _run_checks() -> void:
 	# its info; clicking it again deselects. ---
 	_click(0)
 	_expect(_panel._selected == 0, "clicking an occupied slot should select it")
-	_expect(_panel._info_name.text == "Test Material",
-		"info area should show the selected item name, got '%s'"
-		% _panel._info_name.text)
-	_expect(_panel._info_desc.text != "",
-		"info area should show the item description")
+	_expect(_panel._info_label.text.contains("Test Material"),
+		"info line should show the selected item name, got '%s'"
+		% _panel._info_label.text)
+	_expect(_panel._info_label.text.contains("stackable"),
+		"info line should show the item description")
 	_click(0)
 	_expect(_panel._selected == -1,
 		"clicking the selected slot should deselect")

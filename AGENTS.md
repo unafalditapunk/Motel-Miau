@@ -589,6 +589,51 @@ breaks:
   tooltips, or buttons. New title surfaces (floor-entry banner,
   game-over screen, motel sign) should opt in with style_title.
 
+## Inventory
+
+Three pieces, all under `Scripts/Items/` + `Scripts/UI/`:
+
+- `ItemCatalog` (RefCounted, static `ITEMS` dict): item defs —
+  `id/display_name/description/category/icon/stack_max/properties`.
+  `has/def/ids/display_name/stack_max` accessors. The `test_*`
+  entries are placeholders, not final content.
+- `Inventory` (Node, group `inventories`, `Inventory.find(tree)`):
+  one per WorldBootstrap for the whole session — floor transitions
+  never touch it. `slot_capacity` 20; slots are `null` or
+  `{item_id, count}`; stackables merge to `stack_max`, non-stackables
+  (stack_max 1) take one slot each. Ops return `{ok, reason, ...}`
+  and emit `inventory_changed` only on success. Persistence:
+  `character.json` at `FloorSaveSystem.save_root` — a FILE beside
+  the floor dirs (`{"version", "inventory": to_dict()}`), loaded in
+  `_ready`, flushed per mutation, checkpointed in `save_game()`.
+- `InventoryPanel` (CanvasLayer, `I` key, layer 67): corner-docked
+  bottom-left Panel — NOT the centered 9-patch chrome. Background
+  is the FULL `Assets/UI/Sprites/inventory book/hand_holding_book.png`
+  illustration (open-book spread + skeleton hand) via AtlasTexture
+  `BOOK_REGION` Rect2(9,47,240,208) — transparent margins only, so
+  pages AND hand show undistorted; flat PixelUi stylebox fallback
+  when missing. 240x208 at 640x360 (~37%x58% — the art is nearly
+  square, so a shorter panel can't show it without distortion);
+  bottom-left is safe because DebugChat sits there but
+  `DebugChat.any_open`/`InventoryPanel.any_open` mutually exclude
+  the two panels. The 5x4 grid of 24px slots is pinned to the
+  parchment page area (panel y~18-120, centered on PAGE_CENTER_Y
+  69); two single-line strips at the bottom sit on the hand in
+  white+outline text. Drag-and-drop
+  move/merge/swap (press arms, `_input` release resolves via the
+  event's `global_position` through `_slot_index_at_point`), click
+  selects for info, right-click splits half, drag ghost chip
+  follows the cursor. `InventoryPanel.any_open(tree)` is in every
+  modal guard list like the other panels.
+- `DebugChat /give <item> [count]` — TEMPORARY dev command for
+  manual testing (Tab-completes item ids, routes through
+  `add_item` so capacity/stack rules apply).
+
+Tests: `InventorySmokeTest` (data core), `InventoryPersistenceSmokeTest`
+(character.json round-trips), `InventoryPanelSmokeTest` (UI + drag
+via gui_input/_input at computed slot centers) — all redirect
+`FloorSaveSystem.save_root` to `user://smoke_inventory*` scratch.
+
 ## Multiplayer quick start
 
 Multiplayer exists only when launch args request it (everything after
