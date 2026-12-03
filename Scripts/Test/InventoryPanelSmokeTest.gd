@@ -26,6 +26,8 @@ func _initialize() -> void:
 func _setup() -> void:
 	_inv = Inventory.new()
 	_inv.name = "Inventory"
+	# Mirrors WorldBootstrap: 3 pages x 28 slots.
+	_inv.slot_capacity = 84
 	root.add_child(_inv)
 	_panel = InventoryPanel.new()
 	_panel.name = "InventoryPanel"
@@ -83,6 +85,8 @@ func _key(keycode: Key) -> InputEventKey:
 
 ## Canvas position of a slot's center — the same pitch math the
 ## panel uses, through the grid's real canvas transform.
+## `index` is PAGE-LOCAL (0..19); the panel maps it to the absolute
+## Inventory slot via _page * SLOTS_PER_PAGE.
 func _slot_center(index: int) -> Vector2:
 	var col := index % InventoryPanel.GRID_COLUMNS
 	var row := floori(float(index) / InventoryPanel.GRID_COLUMNS)
@@ -167,13 +171,15 @@ func _slot_count_text(index: int) -> String:
 	return ""
 
 func _run_checks() -> void:
-	# --- Panel finds the Inventory and renders one slot per
-	# capacity entry (20 by default). ---
+	# --- Panel finds the Inventory and renders one page of
+	# SLOTS_PER_PAGE (20) slots; 60 capacity = 3 pages. ---
 	_panel.open()
 	_expect(_panel.panel_open, "I-key path: open() should set panel_open")
-	_expect(_live_slots() == _inv.slot_capacity and _live_slots() == 20,
-		"panel should render exactly slot_capacity (20) slots, got %d"
-		% _live_slots())
+	_expect(_live_slots() == InventoryPanel.SLOTS_PER_PAGE,
+		"panel should render SLOTS_PER_PAGE (%d) slots per page, got %d"
+		% [InventoryPanel.SLOTS_PER_PAGE, _live_slots()])
+	_expect(_panel._page_count() == 3,
+		"84 slots should give 3 pages, got %d" % _panel._page_count())
 	_expect(InventoryPanel.any_open(self),
 		"any_open should report the open panel")
 
@@ -199,15 +205,10 @@ func _run_checks() -> void:
 	_expect(_slot_count_text(1) == "",
 		"non-stackable slot should show no count label")
 
-	# --- 6. Click-select: press+release on occupied slot 0 shows
-	# its info; clicking it again deselects. ---
+	# --- 6. Click-select: press+release on occupied slot 0 toggles
+	# the selection highlight; clicking again deselects. ---
 	_click(0)
 	_expect(_panel._selected == 0, "clicking an occupied slot should select it")
-	_expect(_panel._info_label.text.contains("Test Material"),
-		"info line should show the selected item name, got '%s'"
-		% _panel._info_label.text)
-	_expect(_panel._info_label.text.contains("stackable"),
-		"info line should show the item description")
 	_click(0)
 	_expect(_panel._selected == -1,
 		"clicking the selected slot should deselect")
@@ -278,8 +279,6 @@ func _run_checks() -> void:
 	_right_click(relic_slot)
 	_expect(str(_inv.to_dict()) == str(before),
 		"invalid drags/clicks must not change the inventory")
-	_expect(_panel._status_label.text.begins_with("!"),
-		"failed op should surface an error status")
 
 	# --- 12. Panel conflicts: a second modal panel blocks I. ---
 	var other := DisciplinePanel.new()
@@ -297,11 +296,45 @@ func _run_checks() -> void:
 	_panel._unhandled_input(_key(KEY_I))
 	_expect(_panel.panel_open, "I should reopen once conflicts clear")
 
+	# --- 12b. Pages: next arrow advances, page numbers jump, the
+	# grid shows that page's absolute slots, and drags still hit
+	# the right Inventory indices. ---
+	_panel._set_page(0)
+	_expect(_panel._prev_button.disabled,
+		"prev arrow should be disabled on the first page")
+	_expect(not _panel._next_button.disabled,
+		"next arrow should be enabled when more pages exist")
+	# Absolute slot 33 = page 1 (0-based), local slot 5.
+	_inv.slots[33] = {"item_id": MAT, "count": 2}
+	_panel._set_page(1)
+	_expect(_live_slots() == InventoryPanel.SLOTS_PER_PAGE,
+		"page 2 should still render a full page of slots")
+	_expect(_slot_has_icon(5) and _slot_count_text(5) == "2",
+		"page 2 local slot 5 should show absolute slot 33's stack")
+	_expect(not _slot_has_icon(0),
+		"page 2 local slot 0 is absolute slot 28 — should be empty")
+	# Drag local 5 -> local 0 on page 2 moves absolute 33 -> 28.
+	_drag(5, 0)
+	_expect(_inv.slot_at(33) == null \
+		and _inv.slot_at(28) is Dictionary \
+		and _inv.slot_at(28).get("item_id") == MAT \
+		and int(_inv.slot_at(28).get("count", 0)) == 2,
+		"page-2 drag should move absolute slots 33 -> 28")
+	# Number button jumps straight to page 3; next arrow is
+	# disabled at the last page.
+	_panel._set_page(2)
+	_expect(_panel._next_button.disabled,
+		"next arrow should be disabled on the last page")
+	_expect(not _slot_has_icon(0), "page 3 should start empty")
+	_panel._set_page(0)
+	_expect(_slot_has_icon(0), "back on page 1 slot 0 should show an icon")
+
 	# --- 13. Persistence survives UI mutations: character.json
 	# already flushed via inventory_changed; a fresh Inventory node
 	# (new "session") loads identical contents. ---
 	var inv2 := Inventory.new()
 	inv2.name = "Inventory2"
+	inv2.slot_capacity = 84
 	root.add_child(inv2)
 	_expect(inv2.count_of(MAT) == _inv.count_of(MAT) \
 		and inv2.count_of(RELIC) == _inv.count_of(RELIC),

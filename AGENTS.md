@@ -39,7 +39,8 @@ AvatarPanelSmokeTest, CombatCoreGroupSmokeTest,
 CombatEncounterGroupSmokeTest,
 AmbientLightSmokeTest,
 CombatVfxSmokeTest, AdministrationSmokeTest,
-EnemyRosterSmokeTest, HostileSpawnSmokeTest.
+EnemyRosterSmokeTest, HostileSpawnSmokeTest,
+MipmapsSmokeTest.
 Each prints `<NAME>_SMOKE: OK`. Tests that touch the filesystem redirect
 `RoomSaveSystem.save_dir`/`FloorSaveSystem.save_root` to a
 `user://smoke_*` scratch dir so they never write to the real saves.
@@ -599,7 +600,9 @@ Three pieces, all under `Scripts/Items/` + `Scripts/UI/`:
   entries are placeholders, not final content.
 - `Inventory` (Node, group `inventories`, `Inventory.find(tree)`):
   one per WorldBootstrap for the whole session — floor transitions
-  never touch it. `slot_capacity` 20; slots are `null` or
+  never touch it. WorldBootstrap sets `slot_capacity = 84` (3 panel
+  pages); the class default stays 20 for bare fixtures/tests.
+  Slots are `null` or
   `{item_id, count}`; stackables merge to `stack_max`, non-stackables
   (stack_max 1) take one slot each. Ops return `{ok, reason, ...}`
   and emit `inventory_changed` only on success. Persistence:
@@ -616,15 +619,24 @@ Three pieces, all under `Scripts/Items/` + `Scripts/UI/`:
   square, so a shorter panel can't show it without distortion);
   bottom-left is safe because DebugChat sits there but
   `DebugChat.any_open`/`InventoryPanel.any_open` mutually exclude
-  the two panels. The 5x4 grid of 24px slots is pinned to the
-  parchment page area (panel y~18-120, centered on PAGE_CENTER_Y
-  69); two single-line strips at the bottom sit on the hand in
-  white+outline text. Drag-and-drop
+  the two panels. PAGED: `SLOTS_PER_PAGE` 28 (7x4 grid of 24px
+  slots — the 7th column needed the outer side margins dropped
+  14->10 to keep the 180px grid inside the 240px panel) pinned to
+  the parchment page area (panel y~18-120,
+  centered on PAGE_CENTER_Y 69, nudged GRID_SHIFT_X right via
+  asymmetric wrap margins); grid children are page-local while all
+  data indices stay absolute (`_page * SLOTS_PER_PAGE + i`) —
+  `_page_count`/`_page_slot_count`/`_set_page` derive from
+  `slot_capacity`, so changing capacity re-pages automatically.
+  The bottom strip over the hand is a PAGER (`< 1 2 3 >` — arrows
+  disable at the ends, number buttons jump pages, current page is
+  gold); there is NO item info/status text anymore. Drag-and-drop
   move/merge/swap (press arms, `_input` release resolves via the
-  event's `global_position` through `_slot_index_at_point`), click
-  selects for info, right-click splits half, drag ghost chip
-  follows the cursor. `InventoryPanel.any_open(tree)` is in every
-  modal guard list like the other panels.
+  event's `global_position` through `_slot_index_at_point`, which
+  returns absolute indices), click selects (highlight only),
+  right-click splits half, drag ghost chip follows the cursor.
+  `InventoryPanel.any_open(tree)` is in every modal guard list
+  like the other panels.
 - `DebugChat /give <item> [count]` — TEMPORARY dev command for
   manual testing (Tab-completes item ids, routes through
   `add_item` so capacity/stack rules apply).
@@ -852,6 +864,15 @@ bullets below.
 	though the files on disk are correct. This exact stale-cache
 	case caused the 2026-11-27 recurrence: all flags/filters were
 	already correct, only the reimport + restart was missing.
+	(6) NEW ASSETS — every texture `.import` outside `Assets/UI/`
+	must keep `mipmaps/generate=true`; new art arrives with the
+	Godot default `false` and silently reintroduces shimmer.
+	`MipmapsSmokeTest` scans all texture imports and fails on any
+	offender — run the suite after adding art. On 2026-12-03 all
+	487 remaining world-sprite imports (characters, enemies,
+	combat tiles, texture_grass, ...) were flipped to true and
+	reimported; UI sprites stay false on purpose (screen-space
+	NEAREST).
   - Never "fix" it by removing 0.5× from `zoom_levels` in
 	WorldBootstrap.tscn without asking — the overview zoom is wanted.
 - Avatar system: playable characters live under

@@ -266,6 +266,8 @@ func _build_discipline_panel() -> void:
 func _build_inventory() -> void:
 	_inventory = Inventory.new()
 	_inventory.name = "Inventory"
+	# 3 panel pages x 28 slots (InventoryPanel.SLOTS_PER_PAGE).
+	_inventory.slot_capacity = 84
 	add_child(_inventory)
 
 ## I-key inventory grid. Reads the Inventory node live via

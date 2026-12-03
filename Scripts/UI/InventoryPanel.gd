@@ -11,9 +11,12 @@ extends CanvasLayer
 ##
 ## Interactions (all mutations go through the Inventory API):
 ##   drag stack onto another slot     -> move/merge/swap
-##   click a slot                     -> select it (info area)
+##   click a slot                     -> select it (highlight)
 ##   click the selected slot          -> deselect
 ##   right-click a stack (count > 1)  -> split half
+##   pager arrows / page numbers      -> switch inventory pages
+## Slots are paged SLOTS_PER_PAGE at a time; the visible page maps
+## 1:1 onto absolute Inventory.slots indices via _page.
 ## While open it blocks world interaction via
 ## InventoryPanel.any_open().
 
@@ -21,9 +24,12 @@ signal panel_toggled(is_open: bool)
 
 const TOGGLE_KEY := KEY_I
 const LAYER_INDEX := 67
-const GRID_COLUMNS := 5
+const GRID_COLUMNS := 7
 const SLOT_SIZE := 24.0
 const ICON_SIZE := 18.0
+## Slots shown per page — the grid is 7x4; the Inventory's
+## slot_capacity decides how many pages exist.
+const SLOTS_PER_PAGE := GRID_COLUMNS * 4
 ## Corner-widget sizing: ~37% x ~58% of the 640x360 viewport —
 ## wider-than-tall was impossible because the full book+hand art
 ## is nearly square; this is the smallest size that shows the
@@ -44,6 +50,8 @@ const BOOK_REGION := Rect2(9.0, 47.0, 240.0, 208.0)
 ## The page spread's vertical center in panel coords — the grid
 ## wrapper is sized so the 102px grid centers on it (top ~18).
 const PAGE_CENTER_Y := 69.0
+## Nudge the grid right of the pages' center line.
+const GRID_SHIFT_X := 2.0
 
 var panel_open := false:
 	set(value):
@@ -62,8 +70,6 @@ var panel_open := false:
 var _root: Panel
 var _bg: TextureRect
 var _grid: GridContainer
-var _info_label: Label
-var _status_label: Label
 var _controller: BlockPlacementController
 
 ## Selected slot index, -1 = none. Click-select only feeds the
@@ -75,6 +81,12 @@ var _press_slot := -1
 var _drag_from := -1
 ## Slot currently under the cursor mid-drag, for the drop highlight.
 var _hover_index := -1
+## Currently displayed page (0-based) — grid children are
+## page-local, every data index is absolute (page*SLOTS_PER_PAGE+i).
+var _page := 0
+var _prev_button: Button
+var _next_button: Button
+var _pages_box: HBoxContainer
 var _inv: Inventory
 ## Live slot Panels in grid order — rebuilt alongside the grid so
 ## style refreshes don't need a full rebuild.
@@ -221,16 +233,68 @@ func _rebuild() -> void:
 	if _inv == null:
 		_selected = -1
 		_cancel_drag()
-		_show_info(-1)
+		_refresh_pager()
 		return
 	var capacity := _inv.slot_capacity
 	if _selected >= capacity:
 		_selected = -1
-	for i in capacity:
-		var slot := _make_slot(i)
+	# Grid children are page-local; slot indices stay absolute so
+	# Inventory ops and persistence never see the page offset.
+	var base := _page * SLOTS_PER_PAGE
+	for i in _page_slot_count():
+		var slot := _make_slot(base + i)
 		_grid.add_child(slot)
 		_slot_nodes.append(slot)
-	_show_info(_selected)
+	_refresh_pager()
+
+## Slots the current page actually shows — full pages except a
+## partial tail when capacity isn't a multiple of SLOTS_PER_PAGE.
+func _page_slot_count() -> int:
+	if _inv == null:
+		return 0
+	return clampi(_inv.slot_capacity - _page * SLOTS_PER_PAGE,
+		0, SLOTS_PER_PAGE)
+
+func _page_count() -> int:
+	if _inv == null:
+		return 1
+	return int(ceil(float(_inv.slot_capacity) / SLOTS_PER_PAGE))
+
+func _set_page(page: int) -> void:
+	_page = clampi(page, 0, _page_count() - 1)
+	_rebuild()
+
+## Pager chrome: prev/next arrows disabled at the ends, one number
+## button per page with the current one highlighted gold.
+func _refresh_pager() -> void:
+	if _prev_button == null:
+		return
+	var count := _page_count()
+	_prev_button.disabled = _page <= 0
+	_next_button.disabled = _page >= count - 1
+	for child in _pages_box.get_children():
+		child.queue_free()
+	for i in count:
+		var btn := _make_pager_button(str(i + 1))
+		if i == _page:
+			# Re-applied after style_button's own font_color.
+			btn.add_theme_color_override(&"font_color",
+				Color(0.95, 0.85, 0.55))
+		btn.pressed.connect(_set_page.bind(i))
+		_pages_box.add_child(btn)
+
+## Small outlined button for the pager row — readable over the
+## dark hand art at the panel's bottom edge.
+func _make_pager_button(label_text: String) -> Button:
+	var btn := Button.new()
+	btn.text = label_text
+	btn.custom_minimum_size = Vector2(16.0, 14.0)
+	btn.focus_mode = Control.FOCUS_NONE
+	btn.add_theme_constant_override(&"outline_size", 2)
+	btn.add_theme_color_override(&"font_outline_color",
+		Color(0.05, 0.04, 0.08, 0.9))
+	PixelUi.style_button(btn, true)
+	return btn
 
 func _make_slot(index: int) -> Control:
 	var slot := Panel.new()
@@ -309,10 +373,12 @@ func _slot_style(index: int) -> StyleBoxFlat:
 ## Repaints slot chrome without rebuilding — used for drag/hover
 ## highlights where the grid contents didn't change.
 func _refresh_slot_styles() -> void:
+	var base := _page * SLOTS_PER_PAGE
 	for i in _slot_nodes.size():
 		var panel := _slot_nodes[i] as Panel
 		if panel != null and is_instance_valid(panel):
-			panel.add_theme_stylebox_override(&"panel", _slot_style(i))
+			panel.add_theme_stylebox_override(&"panel",
+				_slot_style(base + i))
 
 ## Grid index under a canvas-space point, or -1 over gaps/outside.
 ## Uses the grid's canvas transform so CanvasLayer scaling stays
@@ -320,8 +386,8 @@ func _refresh_slot_styles() -> void:
 func _slot_index_at_point(global_pos: Vector2) -> int:
 	if _inv == null or _grid == null:
 		return -1
-	var capacity := _inv.slot_capacity
-	var rows := int(ceil(float(capacity) / GRID_COLUMNS))
+	var shown := _page_slot_count()
+	var rows := int(ceil(float(shown) / GRID_COLUMNS))
 	var sep := float(_grid.get_theme_constant(&"h_separation"))
 	var vsep := float(_grid.get_theme_constant(&"v_separation"))
 	var pitch := SLOT_SIZE + sep
@@ -339,7 +405,10 @@ func _slot_index_at_point(global_pos: Vector2) -> int:
 			or local.y - row * pitch > SLOT_SIZE:
 		return -1
 	var index := row * GRID_COLUMNS + col
-	return index if index < capacity else -1
+	if index >= shown:
+		return -1
+	# Grid-local index -> absolute Inventory slot on this page.
+	return _page * SLOTS_PER_PAGE + index
 
 ## Slot under the live cursor — only used for the mid-drag hover
 ## highlight in _process.
@@ -383,13 +452,12 @@ func _finish_drag(from: int, target: int) -> void:
 	var entry: Variant = _inv.slot_at(from)
 	if target == from:
 		# Plain click: toggle selection on occupied slots,
-		# deselect on empty ones — feeds the info area only.
+		# deselect on empty ones — highlight only.
 		if entry is Dictionary:
 			_selected = -1 if _selected == from else from
 		else:
 			_selected = -1
 		_refresh_slot_styles()
-		_show_info(_selected)
 		return
 	if not (entry is Dictionary) or drag_from < 0:
 		# Drag from an empty slot is a no-op.
@@ -398,15 +466,11 @@ func _finish_drag(from: int, target: int) -> void:
 	var res := _inv.move_stack(from, target)
 	if bool(res.get("ok", false)):
 		_selected = -1
-		_set_status("Stack moved.", false)
-	else:
-		_set_status("!%s" % String(res.get("reason", "failed")), true)
 	if _drag_ghost != null:
 		_drag_ghost.visible = false
 	# move_stack emits inventory_changed -> _rebuild on success;
 	# failures leave the grid untouched, so repaint styles either way.
 	_refresh_slot_styles()
-	_show_info(_selected)
 
 ## Shows the dragged stack's icon + count in the ghost. Called on
 ## drag press; _process keeps it glued to the cursor until release.
@@ -439,46 +503,10 @@ func _on_slot_right(index: int) -> void:
 		return
 	var count := int(entry.get("count", 0))
 	if count < 2:
-		_set_status("!Nothing to split", true)
 		return
 	var amount := int(count / 2.0)
-	var res := _inv.split_stack(index, amount)
-	if bool(res.get("ok", false)):
-		_set_status("Split %d." % amount, false)
-	else:
-		_set_status("!%s" % String(res.get("reason", "failed")), true)
+	_inv.split_stack(index, amount)
 	_rebuild()
-
-## Single-line info strip on the parchment: controls hint when
-## nothing is selected, otherwise name — description (count/max),
-## trimmed with an ellipsis by the label itself.
-func _show_info(index: int) -> void:
-	if _inv == null or index < 0 or index >= _inv.slots.size():
-		_info_label.text = "[I] close · drag to move · RMB splits half"
-		_info_label.add_theme_color_override(&"font_color",
-			Color(PixelUi.TEXT_DIM, 0.7))
-		return
-	var entry: Variant = _inv.slots[index]
-	if not (entry is Dictionary):
-		_info_label.text = "[I] close · drag to move · RMB splits half"
-		_info_label.add_theme_color_override(&"font_color",
-			Color(PixelUi.TEXT_DIM, 0.7))
-		return
-	var item_id := StringName(entry.get("item_id", &""))
-	var def := ItemCatalog.def(item_id)
-	var parts: Array[String] = [String(def.get("display_name", item_id))]
-	var desc := String(def.get("description", ""))
-	if desc != "":
-		parts.append(desc)
-	parts.append("%d/%d" % [int(entry.get("count", 0)),
-		ItemCatalog.stack_max(item_id)])
-	_info_label.text = " — ".join(parts)
-	_info_label.add_theme_color_override(&"font_color", PixelUi.TEXT_COLOR)
-
-func _set_status(text: String, is_error: bool) -> void:
-	_status_label.text = text
-	_status_label.add_theme_color_override(&"font_color",
-		Color(1.0, 0.55, 0.5) if is_error else PixelUi.TEXT_DIM)
 
 static func _count_outline(label: Label) -> void:
 	var settings := LabelSettings.new()
@@ -536,10 +564,10 @@ func _build_ui() -> void:
 	_build_background()
 
 	var margin := MarginContainer.new()
-	# Inset keeps the grid on the parchment pages; the bottom
-	# strips land on the skeleton hand (light text + outline).
+	# Inset keeps the 7-column grid on the parchment pages; the
+	# bottom pager lands on the skeleton hand (outlined buttons).
 	for side in [&"margin_left", &"margin_right"]:
-		margin.add_theme_constant_override(side, 14)
+		margin.add_theme_constant_override(side, 10)
 	margin.add_theme_constant_override(&"margin_top", 8)
 	margin.add_theme_constant_override(&"margin_bottom", 8)
 	_root.add_child(margin)
@@ -552,44 +580,58 @@ func _build_ui() -> void:
 	# chosen so the 102px grid centers on PAGE_CENTER_Y — the
 	# middle of the parchment spread — keeping every slot on the
 	# pages and clear of the hand below.
-	var grid_wrap := CenterContainer.new()
+	# Asymmetric side margins nudge the centered grid GRID_SHIFT_X
+	# px right of the page spread's center line. The wrapper's
+	# height centers the 102px grid on PAGE_CENTER_Y — the middle
+	# of the parchment — keeping every slot on the pages.
+	var grid_wrap := MarginContainer.new()
+	grid_wrap.add_theme_constant_override(&"margin_left",
+		int(16.0 + GRID_SHIFT_X * 2.0))
+	grid_wrap.add_theme_constant_override(&"margin_right", 16)
 	grid_wrap.custom_minimum_size = Vector2(0.0,
 		(PAGE_CENTER_Y - 8.0) * 2.0)
-	grid_wrap.mouse_filter = Control.MOUSE_FILTER_PASS
+	grid_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	vbox.add_child(grid_wrap)
+
+	var grid_center := CenterContainer.new()
+	grid_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	grid_wrap.add_child(grid_center)
 
 	_grid = GridContainer.new()
 	_grid.columns = GRID_COLUMNS
 	_grid.add_theme_constant_override(&"h_separation", 2)
 	_grid.add_theme_constant_override(&"v_separation", 2)
-	grid_wrap.add_child(_grid)
+	grid_center.add_child(_grid)
 
-	# Expanding spacer pins the two text strips to the panel's
-	# bottom edge — over the hand, hence light-on-dark styling.
+	# Expanding spacer pins the pager to the panel's bottom edge —
+	# over the hand, hence the outlined light-on-dark buttons.
 	var spacer := Control.new()
 	spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	vbox.add_child(spacer)
 
-	_info_label = Label.new()
-	_info_label.custom_minimum_size = Vector2(0.0, 11.0)
-	_info_label.clip_text = true
-	_info_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	_info_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_info_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	PixelUi.style_label(_info_label, PixelUi.TEXT_COLOR, 9, true)
-	_count_outline(_info_label)
-	vbox.add_child(_info_label)
+	var pager := CenterContainer.new()
+	pager.custom_minimum_size = Vector2(0.0, 16.0)
+	pager.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vbox.add_child(pager)
 
-	_status_label = Label.new()
-	_status_label.custom_minimum_size = Vector2(0.0, 11.0)
-	_status_label.clip_text = true
-	_status_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_status_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	PixelUi.style_label(_status_label, PixelUi.TEXT_COLOR, 9, true)
-	_count_outline(_status_label)
-	vbox.add_child(_status_label)
+	var pager_row := HBoxContainer.new()
+	pager_row.add_theme_constant_override(&"separation", 4)
+	pager_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	pager.add_child(pager_row)
+
+	_prev_button = _make_pager_button("<")
+	_prev_button.pressed.connect(func() -> void: _set_page(_page - 1))
+	pager_row.add_child(_prev_button)
+
+	_pages_box = HBoxContainer.new()
+	_pages_box.add_theme_constant_override(&"separation", 2)
+	_pages_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	pager_row.add_child(_pages_box)
+
+	_next_button = _make_pager_button(">")
+	_next_button.pressed.connect(func() -> void: _set_page(_page + 1))
+	pager_row.add_child(_next_button)
 
 	_fit_to_viewport()
 	_build_drag_ghost()
