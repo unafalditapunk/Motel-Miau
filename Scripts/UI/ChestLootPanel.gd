@@ -18,19 +18,25 @@ extends CanvasLayer
 ## lists like the other panels).
 
 const LAYER_INDEX := 69
-const PANEL_WIDTH := 264.0
-const PANEL_HEIGHT := 190.0
-const SLOT_SIZE := 44.0
-const ICON_SIZE := 32.0
-const GRID_COLUMNS := 5
+## Window sized like CatalogPanel's chrome; cells reuse the bag's
+## 24px slot art (InventoryPanel.slot_styles) so both item grids
+## look identical.
+const PANEL_WIDTH := 220.0
+const PANEL_HEIGHT := 210.0
+const SLOT_SIZE := InventoryPanel.SLOT_SIZE
+const ICON_SIZE := InventoryPanel.ICON_SIZE
+const GRID_COLUMNS := 7
 
 var _manager: CombatManager
 var _chest: VictoryChest
 
-var _root: Panel
+var _root: PanelContainer
 var _grid: GridContainer
 var _status: Label
 var _hint: Label
+var _tooltip: ItemTooltip
+var _style_filled: StyleBoxFlat
+var _style_hover: StyleBoxFlat
 
 static func any_open(tree: SceneTree) -> bool:
 	if tree == null:
@@ -123,13 +129,34 @@ func _abandon() -> void:
 func _close() -> void:
 	_chest = null
 	visible = false
+	if _tooltip != null:
+		_tooltip.hide_tip()
+
+func _on_slot_hover(slot: Panel, item_id: StringName, hovered: bool) -> void:
+	if not is_instance_valid(slot):
+		return
+	slot.add_theme_stylebox_override(&"panel",
+		_style_hover if hovered else _style_filled)
+	if hovered:
+		_show_tooltip(item_id)
+	else:
+		_hide_tooltip()
+
+func _show_tooltip(item_id: StringName) -> void:
+	if _tooltip != null:
+		_tooltip.show_for(item_id)
+
+func _hide_tooltip() -> void:
+	if _tooltip != null:
+		_tooltip.hide_tip()
 
 # ------------------------------------------------------------------
 # UI
 # ------------------------------------------------------------------
 
 func _build_ui() -> void:
-	_root = Panel.new()
+	# CatalogPanel chrome: PanelContainer + PixelUi.style_panel.
+	_root = PanelContainer.new()
 	_root.name = "ChestLootRoot"
 	_root.set_anchors_preset(Control.PRESET_CENTER)
 	_root.offset_left = -PANEL_WIDTH * 0.5
@@ -138,24 +165,27 @@ func _build_ui() -> void:
 	_root.offset_bottom = PANEL_HEIGHT * 0.5
 	_root.custom_minimum_size = Vector2(PANEL_WIDTH, PANEL_HEIGHT)
 	_root.mouse_filter = Control.MOUSE_FILTER_STOP
+	PixelUi.style_panel(_root)
 	PixelUi.nearest(_root)
-	var style := PixelUi.make_panel_stylebox()
-	_root.add_theme_stylebox_override(&"panel", style)
+	visible = false
 	add_child(_root)
 
+	var styles := InventoryPanel.slot_styles()
+	_style_filled = styles[&"filled"]
+	_style_hover = styles[&"selected"]
+
+	var margin := MarginContainer.new()
+	for side in [&"margin_left", &"margin_right", &"margin_top", &"margin_bottom"]:
+		margin.add_theme_constant_override(side, 4)
+	_root.add_child(margin)
+
 	var vbox := VBoxContainer.new()
-	vbox.set_anchors_preset(Control.PRESET_FULL_RECT)
-	vbox.offset_left = 10.0
-	vbox.offset_top = 8.0
-	vbox.offset_right = -10.0
-	vbox.offset_bottom = -8.0
-	vbox.add_theme_constant_override(&"separation", 6)
-	_root.add_child(vbox)
+	vbox.add_theme_constant_override(&"separation", 4)
+	margin.add_child(vbox)
 
 	var title := Label.new()
 	title.text = "Chest"
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	PixelUi.style_title(title, PixelUi.TEXT_COLOR, 14, true)
+	PixelUi.style_label(title, PixelUi.TEXT_COLOR, 12, true)
 	vbox.add_child(title)
 
 	var scroll := ScrollContainer.new()
@@ -166,8 +196,8 @@ func _build_ui() -> void:
 	_grid = GridContainer.new()
 	_grid.columns = GRID_COLUMNS
 	_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_grid.add_theme_constant_override(&"h_separation", 4)
-	_grid.add_theme_constant_override(&"v_separation", 16)
+	_grid.add_theme_constant_override(&"h_separation", 2)
+	_grid.add_theme_constant_override(&"v_separation", 2)
 	scroll.add_child(_grid)
 
 	_status = Label.new()
@@ -179,10 +209,15 @@ func _build_ui() -> void:
 	_hint = Label.new()
 	_hint.text = "Click: take stack   E: take all   Esc: leave (loot lost)"
 	_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	PixelUi.style_label(_hint, PixelUi.TEXT_COLOR, 8)
+	PixelUi.style_label(_hint, PixelUi.TEXT_DIM, 8)
 	vbox.add_child(_hint)
 
+	_tooltip = ItemTooltip.new()
+	_tooltip.name = "ItemTooltip"
+	add_child(_tooltip)
+
 func _rebuild() -> void:
+	_hide_tooltip()
 	for child in _grid.get_children():
 		child.queue_free()
 	_status.text = ""
@@ -196,12 +231,11 @@ func _make_slot(item_id: StringName, count: int) -> Control:
 	var slot := Panel.new()
 	slot.custom_minimum_size = Vector2(SLOT_SIZE, SLOT_SIZE)
 	slot.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	var fill := StyleBoxFlat.new()
-	fill.bg_color = Color(0.12, 0.1, 0.14, 0.9)
-	fill.border_color = Color(0.45, 0.4, 0.5, 0.9)
-	fill.set_border_width_all(1)
-	fill.set_corner_radius_all(2)
-	slot.add_theme_stylebox_override(&"panel", fill)
+	# Same cell art as the bag: filled chrome, gold "selected"
+	# border on hover — the shared slot_styles() effect language.
+	slot.add_theme_stylebox_override(&"panel", _style_filled)
+	slot.mouse_entered.connect(_on_slot_hover.bind(slot, item_id, true))
+	slot.mouse_exited.connect(_on_slot_hover.bind(slot, item_id, false))
 	slot.gui_input.connect(_on_slot_input.bind(item_id, count))
 
 	var icon := TextureRect.new()
@@ -231,22 +265,6 @@ func _make_slot(item_id: StringName, count: int) -> Control:
 		PixelUi.style_label(count_label, PixelUi.TEXT_COLOR, 9)
 		slot.add_child(count_label)
 
-	# Item name below the icon — the bag has no room for it, the
-	# loot window does (draws outside the slot; rows are spaced
-	# for it via v_separation).
-	var name_label := Label.new()
-	name_label.text = ItemCatalog.display_name(item_id)
-	name_label.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
-	name_label.offset_left = 0.0
-	name_label.offset_top = 2.0
-	name_label.offset_right = 0.0
-	name_label.offset_bottom = 14.0
-	name_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	name_label.clip_text = true
-	name_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	name_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	PixelUi.style_label(name_label, PixelUi.TEXT_COLOR, 7)
-	slot.add_child(name_label)
 	return slot
 
 func _on_slot_input(event: InputEvent, item_id: StringName, count: int) -> void:

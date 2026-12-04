@@ -122,6 +122,7 @@ var _next_button: Button
 var _pages_box: HBoxContainer
 var _sort_button: Button
 var _close_button: Button
+var _tooltip: ItemTooltip
 var _inv: Inventory
 ## Live slot Panels in grid order — rebuilt alongside the grid so
 ## style refreshes don't need a full rebuild.
@@ -301,6 +302,7 @@ func _on_inventory_changed() -> void:
 
 func _rebuild() -> void:
 	_ensure_inventory()
+	_hide_tooltip()
 	for child in _grid.get_children():
 		child.queue_free()
 	_slot_nodes.clear()
@@ -394,6 +396,8 @@ func _make_slot(index: int) -> Control:
 	if entry is Dictionary:
 		var item_id := StringName(entry.get("item_id", &""))
 		var count := int(entry.get("count", 0))
+		slot.mouse_entered.connect(_show_tooltip.bind(item_id))
+		slot.mouse_exited.connect(_hide_tooltip)
 		var icon := TextureRect.new()
 		icon.texture = _item_icon(item_id)
 		icon.set_anchors_preset(Control.PRESET_CENTER)
@@ -421,6 +425,14 @@ func _make_slot(index: int) -> Control:
 			_count_outline(count_label)
 			slot.add_child(count_label)
 	return slot
+
+func _show_tooltip(item_id: StringName) -> void:
+	if _tooltip != null:
+		_tooltip.show_for(item_id)
+
+func _hide_tooltip() -> void:
+	if _tooltip != null:
+		_tooltip.hide_tip()
 
 ## Item icon: catalog texture when present, else the shared
 ## deterministic PixelUi placeholder swatch.
@@ -792,25 +804,38 @@ func _load_book_frames() -> void:
 # UI construction (code-built, matching DisciplinePanel/CatalogPanel)
 # ------------------------------------------------------------------
 
+## The four item-cell styleboxes shared by every item grid (bag,
+## chest loot): empty/filled/selected(gold)/drop(blue). ChestLootPanel
+## reuses them so both UIs show identical cell art and state effects.
+static func slot_styles() -> Dictionary:
+	var empty := StyleBoxFlat.new()
+	empty.bg_color = Color(0.07, 0.07, 0.11, 0.85)
+	empty.border_color = Color(0.3, 0.28, 0.4, 0.8)
+	empty.set_border_width_all(1)
+	empty.set_corner_radius_all(2)
+	empty.anti_aliasing = false
+
+	var filled := empty.duplicate() as StyleBoxFlat
+	filled.bg_color = Color(0.16, 0.14, 0.24, 0.95)
+	filled.border_color = Color(0.55, 0.48, 0.35, 0.9)
+
+	var selected := filled.duplicate() as StyleBoxFlat
+	selected.border_color = Color(0.95, 0.85, 0.55, 1.0)
+	selected.set_border_width_all(2)
+
+	var drop := filled.duplicate() as StyleBoxFlat
+	drop.border_color = Color(0.55, 0.85, 1.0, 1.0)
+	drop.set_border_width_all(2)
+
+	return {&"empty": empty, &"filled": filled,
+		&"selected": selected, &"drop": drop}
+
 func _build_styles() -> void:
-	_slot_empty_style = StyleBoxFlat.new()
-	_slot_empty_style.bg_color = Color(0.07, 0.07, 0.11, 0.85)
-	_slot_empty_style.border_color = Color(0.3, 0.28, 0.4, 0.8)
-	_slot_empty_style.set_border_width_all(1)
-	_slot_empty_style.set_corner_radius_all(2)
-	_slot_empty_style.anti_aliasing = false
-
-	_slot_filled_style = _slot_empty_style.duplicate() as StyleBoxFlat
-	_slot_filled_style.bg_color = Color(0.16, 0.14, 0.24, 0.95)
-	_slot_filled_style.border_color = Color(0.55, 0.48, 0.35, 0.9)
-
-	_slot_selected_style = _slot_filled_style.duplicate() as StyleBoxFlat
-	_slot_selected_style.border_color = Color(0.95, 0.85, 0.55, 1.0)
-	_slot_selected_style.set_border_width_all(2)
-
-	_slot_drop_style = _slot_filled_style.duplicate() as StyleBoxFlat
-	_slot_drop_style.border_color = Color(0.55, 0.85, 1.0, 1.0)
-	_slot_drop_style.set_border_width_all(2)
+	var styles := slot_styles()
+	_slot_empty_style = styles[&"empty"]
+	_slot_filled_style = styles[&"filled"]
+	_slot_selected_style = styles[&"selected"]
+	_slot_drop_style = styles[&"drop"]
 
 func _build_ui() -> void:
 	# Corner-docked Panel: the book PNG (or the flat PixelUi
@@ -913,6 +938,9 @@ func _build_ui() -> void:
 
 	_fit_to_viewport()
 	_build_drag_ghost()
+	_tooltip = ItemTooltip.new()
+	_tooltip.name = "ItemTooltip"
+	add_child(_tooltip)
 
 ## Book background: AtlasTexture cropped to the illustration's
 ## content bbox (BOOK_REGION — transparent margins only, hand
