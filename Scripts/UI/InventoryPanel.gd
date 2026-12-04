@@ -30,26 +30,35 @@ const ICON_SIZE := 18.0
 ## Slots shown per page — the grid is 7x4; the Inventory's
 ## slot_capacity decides how many pages exist.
 const SLOTS_PER_PAGE := GRID_COLUMNS * 4
-## Corner-widget sizing: ~37% x ~58% of the 640x360 viewport —
+## Corner-widget sizing: ~37% x ~62% of the 640x360 viewport —
 ## wider-than-tall was impossible because the full book+hand art
-## is nearly square; this is the smallest size that shows the
-## whole illustration undistorted with readable 24px slots.
+## is nearly square; height grew once BOOK_REGION expanded to
+## cover the animation frames' upward-tilting content.
 const PANEL_WIDTH := 240.0
-const PANEL_HEIGHT := 208.0
+const PANEL_HEIGHT := 222.0
 ## Flush to the bottom-left corner — no screen-edge gap.
 const EDGE_MARGIN := 0.0
 ## Book chrome: hand_holding_book.png is a 256x256 open-book spread
-## held by a skeleton hand. BOOK_REGION crops only the fully
-## transparent margins (content bbox x9-249/y47-255) so the FULL
-## illustration — pages AND hand — shows undistorted. Within the
-## displayed panel (scale ~1:1) the parchment pages occupy
-## y7-131 and the hand y133-208; the grid is pinned to the page
-## area and the info strips sit on the hand.
+## held by a skeleton hand. BOOK_REGION is the UNION bbox of the
+## static art AND every Close Book frame — the anim frames tilt
+## content up to source y26/x1, so cropping at the static bbox
+## (y47) clipped the top of the animation. Panel aspect ≈ region
+## aspect so STRETCH_SCALE stays effectively undistorted.
 const BOOK_TEX_PATH := "res://Assets/UI/Sprites/inventory book/hand_holding_book.png"
-const BOOK_REGION := Rect2(9.0, 47.0, 240.0, 208.0)
+const BOOK_REGION := Rect2(1.0, 26.0, 249.0, 230.0)
+## Open/close animation: "Close Book" frames 0002-0010 (0001 is a
+## fully transparent blank). Frame 0002 matches the static open
+## book; 0010 is closed-with-hand. Opening slides the closed book
+## in from off-screen bottom-left, then plays the frames REVERSED;
+## closing plays them forward, then slides back out the same way.
+const BOOK_ANIM_DIR := "res://Assets/UI/Sprites/inventory book/animations/Close Book"
+const BOOK_FRAME_TIME := 0.07
+const BOOK_SLIDE_TIME := 0.18
 ## The page spread's vertical center in panel coords — the grid
-## wrapper is sized so the 102px grid centers on it (top ~18).
-const PAGE_CENTER_Y := 69.0
+## wrapper is sized so the 102px grid centers on it. Recomputed for
+## the taller BOOK_REGION: pages sit at source y54-178, center 116
+## -> (116-26)/230 * 222 ≈ 87.
+const PAGE_CENTER_Y := 87.0
 ## Nudge the grid right of the pages' center line.
 const GRID_SHIFT_X := 2.0
 
@@ -58,18 +67,29 @@ var panel_open := false:
 		if panel_open == value:
 			return
 		panel_open = value
-		if _root != null:
-			_root.visible = value
 		if value:
-			_fit_to_viewport()
-			_rebuild()
+			_begin_open()
 		else:
-			_cancel_drag()
+			_begin_close()
 		panel_toggled.emit(value)
+
+## Book open/close animation states. CLOSED/OPEN are idle; the
+## *_BOOK states step frames, OPENING/CLOSING_SLIDE tween offsets.
+enum BookAnim { CLOSED, OPENING, OPENING_BOOK, OPEN, CLOSING_BOOK, CLOSING_SLIDE }
+
+var _book_anim := BookAnim.CLOSED
+var _book_frames: Array[Texture2D] = []
+var _anim_frame := 0
+var _anim_timer := 0.0
+var _slide_t := 0.0
+## Offset vectors (left, top, right, bottom) for the slide tween.
+var _slide_from := Vector4.ZERO
+var _slide_to := Vector4.ZERO
 
 var _root: Panel
 var _bg: TextureRect
 var _grid: GridContainer
+var _pager: CenterContainer
 var _controller: BlockPlacementController
 
 ## Selected slot index, -1 = none. Click-select only feeds the
@@ -130,7 +150,8 @@ func _input(event: InputEvent) -> void:
 			_finish_drag(_press_slot, target)
 			get_viewport().set_input_as_handled()
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
+	_tick_book_animation(delta)
 	if _drag_from < 0:
 		if _drag_ghost != null:
 			_drag_ghost.visible = false
@@ -520,6 +541,141 @@ static func _count_outline(label: Label) -> void:
 	label.label_settings = settings
 
 # ------------------------------------------------------------------
+# Book open/close animation
+# ------------------------------------------------------------------
+
+func _begin_open() -> void:
+	_fit_to_viewport()
+	_rebuild()
+	if _book_frames.is_empty():
+		# No anim art — instant show (headless/asset-less fallback).
+		_root.visible = true
+		_book_anim = BookAnim.OPEN
+		return
+	# Show the closed-book last frame, then slide in from wherever
+	# the panel currently is — fully off-screen when reopening from
+	# CLOSED, mid-exit position when interrupting a close slide.
+	_set_book_frame(_book_frames.size() - 1)
+	_slide_to = _docked_offsets()
+	_slide_from = _offscreen_offsets(_slide_to) \
+		if _book_anim == BookAnim.CLOSED else _docked_offsets()
+	_apply_offsets(_slide_from)
+	_root.visible = true
+	_slide_t = 0.0
+	_book_anim = BookAnim.OPENING
+
+func _begin_close() -> void:
+	_cancel_drag()
+	if _book_frames.is_empty():
+		_root.visible = false
+		_book_anim = BookAnim.CLOSED
+		return
+	# Interrupting a slide-in: snap to the docked position so the
+	# close animation doesn't play on a half-off-screen panel.
+	if _book_anim == BookAnim.OPENING:
+		_apply_offsets(_slide_to)
+	_anim_frame = 0
+	_anim_timer = 0.0
+	_set_book_frame(0)
+	_book_anim = BookAnim.CLOSING_BOOK
+
+func _tick_book_animation(delta: float) -> void:
+	# Slots + pager hide for the whole animation — only the book
+	# art performs; they reappear once the book is fully open.
+	var busy := _book_anim == BookAnim.OPENING \
+		or _book_anim == BookAnim.OPENING_BOOK \
+		or _book_anim == BookAnim.CLOSING_BOOK \
+		or _book_anim == BookAnim.CLOSING_SLIDE
+	if _grid != null:
+		_grid.visible = not busy
+	if _pager != null:
+		_pager.visible = not busy
+	match _book_anim:
+		BookAnim.OPENING:
+			_slide_t = minf(_slide_t + delta / BOOK_SLIDE_TIME, 1.0)
+			_apply_offsets(_slide_from.lerp(_slide_to, _slide_t))
+			if _slide_t >= 1.0:
+				_anim_frame = _book_frames.size() - 1
+				_anim_timer = 0.0
+				_book_anim = BookAnim.OPENING_BOOK
+		BookAnim.OPENING_BOOK:
+			_anim_timer += delta
+			if _anim_timer >= BOOK_FRAME_TIME:
+				_anim_timer = 0.0
+				_anim_frame = maxi(_anim_frame - 1, 0)
+				_set_book_frame(_anim_frame)
+				if _anim_frame == 0:
+					_book_anim = BookAnim.OPEN
+		BookAnim.CLOSING_BOOK:
+			_anim_timer += delta
+			if _anim_timer >= BOOK_FRAME_TIME:
+				_anim_timer = 0.0
+				_anim_frame = mini(_anim_frame + 1,
+					_book_frames.size() - 1)
+				_set_book_frame(_anim_frame)
+				if _anim_frame >= _book_frames.size() - 1:
+					# Last (closed) frame — slide the hand+book out.
+					_slide_from = _docked_offsets()
+					_slide_to = _offscreen_offsets(_slide_from)
+					_slide_t = 0.0
+					_book_anim = BookAnim.CLOSING_SLIDE
+		BookAnim.CLOSING_SLIDE:
+			_slide_t = minf(_slide_t + delta / BOOK_SLIDE_TIME, 1.0)
+			_apply_offsets(_slide_from.lerp(_slide_to, _slide_t))
+			if _slide_t >= 1.0:
+				_root.visible = false
+				_book_anim = BookAnim.CLOSED
+
+func _set_book_frame(index: int) -> void:
+	if _bg != null and index >= 0 and index < _book_frames.size():
+		_bg.texture = _book_frames[index]
+
+func _docked_offsets() -> Vector4:
+	return Vector4(_root.offset_left, _root.offset_top,
+		_root.offset_right, _root.offset_bottom)
+
+## Off-screen bottom-left: far enough left that the right edge
+## clears the screen, plus a downward drift so the hand exits
+## through the corner diagonally.
+func _offscreen_offsets(docked: Vector4) -> Vector4:
+	return Vector4(
+		docked.x - PANEL_WIDTH - 16.0,
+		docked.y + PANEL_HEIGHT * 0.5,
+		docked.z - PANEL_WIDTH - 16.0,
+		docked.w + PANEL_HEIGHT * 0.5)
+
+func _apply_offsets(offsets: Vector4) -> void:
+	_root.offset_left = offsets.x
+	_root.offset_top = offsets.y
+	_root.offset_right = offsets.z
+	_root.offset_bottom = offsets.w
+
+## Loads the Close Book frames as BOOK_REGION-cropped atlas
+## textures, skipping fully transparent blanks. Empty result ->
+## the panel falls back to instant show/hide.
+func _load_book_frames() -> void:
+	_book_frames.clear()
+	var dir := DirAccess.open(BOOK_ANIM_DIR)
+	if dir == null:
+		return
+	var names: Array[String] = []
+	for file in dir.get_files():
+		if file.ends_with(".png"):
+			names.append(file)
+	names.sort()
+	for file_name in names:
+		var tex := load(BOOK_ANIM_DIR.path_join(file_name)) as Texture2D
+		if tex == null:
+			continue
+		var img := tex.get_image()
+		if img == null or img.get_used_rect().size == Vector2i.ZERO:
+			continue
+		var atlas := AtlasTexture.new()
+		atlas.atlas = tex
+		atlas.region = BOOK_REGION
+		_book_frames.append(atlas)
+
+# ------------------------------------------------------------------
 # UI construction (code-built, matching DisciplinePanel/CatalogPanel)
 # ------------------------------------------------------------------
 
@@ -562,6 +718,7 @@ func _build_ui() -> void:
 	PixelUi.nearest(_root)
 	add_child(_root)
 	_build_background()
+	_load_book_frames()
 
 	var margin := MarginContainer.new()
 	# Inset keeps the 7-column grid on the parchment pages; the
@@ -610,15 +767,15 @@ func _build_ui() -> void:
 	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	vbox.add_child(spacer)
 
-	var pager := CenterContainer.new()
-	pager.custom_minimum_size = Vector2(0.0, 16.0)
-	pager.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	vbox.add_child(pager)
+	_pager = CenterContainer.new()
+	_pager.custom_minimum_size = Vector2(0.0, 16.0)
+	_pager.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vbox.add_child(_pager)
 
 	var pager_row := HBoxContainer.new()
 	pager_row.add_theme_constant_override(&"separation", 4)
 	pager_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	pager.add_child(pager_row)
+	_pager.add_child(pager_row)
 
 	_prev_button = _make_pager_button("<")
 	_prev_button.pressed.connect(func() -> void: _set_page(_page - 1))

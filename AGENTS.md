@@ -630,7 +630,16 @@ Three pieces, all under `Scripts/Items/` + `Scripts/UI/`:
   `slot_capacity`, so changing capacity re-pages automatically.
   The bottom strip over the hand is a PAGER (`< 1 2 3 >` — arrows
   disable at the ends, number buttons jump pages, current page is
-  gold); there is NO item info/status text anymore. Drag-and-drop
+  gold); there is NO item info/status text anymore. OPEN/CLOSE
+  ANIMATION: `animations/Close Book/inventory_animation_0002-0010.png`
+  (0001 is a fully transparent blank, auto-skipped by
+  `_load_book_frames` via `get_used_rect`) — frame 0002 ≈ the
+  static open book, 0010 = closed-with-hand. `BookAnim` state
+  machine: open = slide in from off-screen bottom-left
+  (`_offscreen_offsets`, ~0.18s) THEN frames reversed
+  (OPENING_BOOK); close = frames forward (CLOSING_BOOK) THEN slide
+  out the same diagonal (CLOSING_SLIDE). Missing/empty frame dir
+  -> instant show/hide fallback. Drag-and-drop
   move/merge/swap (press arms, `_input` release resolves via the
   event's `global_position` through `_slot_index_at_point`, which
   returns absolute indices), click selects (highlight only),
