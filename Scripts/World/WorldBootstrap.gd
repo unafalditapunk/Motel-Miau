@@ -12,6 +12,7 @@ const AVATAR_PANEL_SCRIPT := preload("res://Scripts/UI/AvatarPanel.gd")
 const DISCIPLINE_PANEL_SCRIPT := preload("res://Scripts/UI/DisciplinePanel.gd")
 const INVENTORY_PANEL_SCRIPT := preload("res://Scripts/UI/InventoryPanel.gd")
 const CURRENCY_PANEL_SCRIPT := preload("res://Scripts/UI/CurrencyPanel.gd")
+const EMOTE_WHEEL_SCRIPT := preload("res://Scripts/UI/EmoteWheel.gd")
 const DEBUG_CHAT_SCRIPT := preload("res://Scripts/UI/DebugChat.gd")
 const TRANSITION_OVERLAY_SCRIPT := preload("res://Scripts/UI/TransitionOverlay.gd")
 const SAVE_KEY := KEY_F5
@@ -139,6 +140,7 @@ func _ready() -> void:
 	_build_inventory_panel()
 	_build_wallet()
 	_build_currency_panel()
+	_build_emote_wheel()
 	_build_debug_chat()
 	_build_floor_editor()
 	_build_transition_overlay()
@@ -297,6 +299,13 @@ func _build_currency_panel() -> void:
 	_currency_panel = CURRENCY_PANEL_SCRIPT.new()
 	_currency_panel.name = "CurrencyPanel"
 	add_child(_currency_panel)
+
+## `|` emote wheel + floating speech bubble over the local avatar.
+## Self-contained: finds the player via the "player" group lazily.
+func _build_emote_wheel() -> void:
+	var wheel := EMOTE_WHEEL_SCRIPT.new()
+	wheel.name = "EmoteWheel"
+	add_child(wheel)
 
 ## Minecraft-style chat/command line (Enter). Normal Mode only —
 ## /setlevel drives CharacterProgression.

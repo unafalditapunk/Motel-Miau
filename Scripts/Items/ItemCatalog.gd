@@ -54,7 +54,7 @@ const ITEMS := {
 	# --- Real items (Assets/UI/Sprites/items/) ---
 	&"bronze_coin": {
 		"display_name": "Bronze Coin",
-		"description": "A plain bronze coin.",
+		"description": "A plain bronze coin, warm to the touch. \"Take it to the pouch and it turns into coin.\"",
 		"category": &"currency",
 		"icon": "res://Assets/UI/Sprites/items/a_bronze_coin.png",
 		"stack_max": 99,
@@ -62,7 +62,7 @@ const ITEMS := {
 	},
 	&"silver_coin": {
 		"display_name": "Silver Coin",
-		"description": "A shiny silver coin.",
+		"description": "A shiny silver coin that never quite stops tarnishing. Worth more than bronze at the pouch.",
 		"category": &"currency",
 		"icon": "res://Assets/UI/Sprites/items/a_silver_coin.png",
 		"stack_max": 99,
@@ -70,7 +70,7 @@ const ITEMS := {
 	},
 	&"gold_coin": {
 		"display_name": "Gold Coin",
-		"description": "A valuable gold coin.",
+		"description": "A valuable gold coin, heavy and gaudy. The pouch counts it as a small fortune.",
 		"category": &"currency",
 		"icon": "res://Assets/UI/Sprites/items/a_gold_coin.png",
 		"stack_max": 99,
@@ -78,7 +78,7 @@ const ITEMS := {
 	},
 	&"bloody_canine_tooth": {
 		"display_name": "Bloody Canine Tooth",
-		"description": "A canine tooth caked in blood.",
+		"description": "A canine tooth caked in blood, still faintly warm. The pouch accepts it as a tooth.",
 		"category": &"material",
 		"icon": "res://Assets/UI/Sprites/items/a_bloody_canine_tooth.png",
 		"stack_max": 10,
@@ -86,7 +86,7 @@ const ITEMS := {
 	},
 	&"bloody_incisor_tooth": {
 		"display_name": "Bloody Incisor Tooth",
-		"description": "An incisor tooth caked in blood.",
+		"description": "An incisor tooth caked in blood. Sharp, and somehow still hungry.",
 		"category": &"material",
 		"icon": "res://Assets/UI/Sprites/items/a_bloody_incisor_tooth.png",
 		"stack_max": 10,
@@ -94,7 +94,7 @@ const ITEMS := {
 	},
 	&"bloody_molar_tooth": {
 		"display_name": "Bloody Molar Tooth",
-		"description": "A molar tooth caked in blood.",
+		"description": "A molar tooth caked in blood — the kind used for grinding, apparently.",
 		"category": &"material",
 		"icon": "res://Assets/UI/Sprites/items/a_bloody_molar_tooth.png",
 		"stack_max": 10,
@@ -102,7 +102,7 @@ const ITEMS := {
 	},
 	&"bloody_premolar_tooth": {
 		"display_name": "Bloody Premolar Tooth",
-		"description": "A premolar tooth caked in blood.",
+		"description": "A premolar tooth caked in blood. Between the canine and the molar, between life and whatever this is.",
 		"category": &"material",
 		"icon": "res://Assets/UI/Sprites/items/a_bloody_premolar_tooth.png",
 		"stack_max": 10,
@@ -110,7 +110,7 @@ const ITEMS := {
 	},
 	&"glass_of_blue_slime_water": {
 		"display_name": "Glass of Blue Slime Water",
-		"description": "A glass of glowing blue slime water.",
+		"description": "A glass of glowing blue slime water. It hums faintly when you hold it. Probably fine.",
 		"category": &"consumable",
 		"icon": "res://Assets/UI/Sprites/items/a_glass_of_blue_slime_water.png",
 		"stack_max": 10,
@@ -118,7 +118,7 @@ const ITEMS := {
 	},
 	&"cookie_with_cream": {
 		"display_name": "Cookie with Cream",
-		"description": "A cookie stuffed with cream.",
+		"description": "A cookie stuffed with cream. Smells like a bakery that shouldn't exist here.",
 		"category": &"consumable",
 		"icon": "res://Assets/UI/Sprites/items/a_cookie_with_cream.png",
 		"stack_max": 10,
@@ -126,7 +126,7 @@ const ITEMS := {
 	},
 	&"dirty_ball_of_bog": {
 		"display_name": "Dirty Ball of Bog",
-		"description": "A grimy clump of bog.",
+		"description": "A grimy clump of bog, still dripping. Something probably lives in it. Probably.",
 		"category": &"material",
 		"icon": "res://Assets/UI/Sprites/items/a_dirty_ball_of_bog.png",
 		"stack_max": 20,

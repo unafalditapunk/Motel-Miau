@@ -66,7 +66,6 @@ func _ready() -> void:
 	# Explicit wrap width — autowrap labels don't reliably inherit
 	# the container's width (same fix as the skill tooltip).
 	_desc.custom_minimum_size = Vector2(DESC_WRAP, 0)
-	_desc.clip_text = true
 	_desc.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	PixelUi.style_label(_desc, PixelUi.TEXT_DIM, 8)
 	texts.add_child(_desc)
