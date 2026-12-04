@@ -257,11 +257,12 @@ func _cancel_movement() -> void:
 ## external input lock (multiplayer pre-sync) is active; movement
 ## input is ignored so the player can't walk behind the UI, interfere
 ## with floor editing, or act on an unsynchronized world.
+## InventoryPanel is deliberately NOT here — it's a non-modal corner
+## widget, so the player can walk around with the book open.
 func _world_ui_blocked() -> bool:
 	return local_input_locked \
 		or FloorPanel.any_open(get_tree()) or FloorEditor.any_active(get_tree()) \
 		or AvatarPanel.any_open(get_tree()) or DisciplinePanel.any_open(get_tree()) \
-		or InventoryPanel.any_open(get_tree()) \
 		or DebugChat.any_open(get_tree()) or CombatManager.any_active(get_tree())
 
 func request_move(direction: Vector2i) -> void:

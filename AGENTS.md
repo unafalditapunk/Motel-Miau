@@ -605,7 +605,9 @@ Three pieces, all under `Scripts/Items/` + `Scripts/UI/`:
   Slots are `null` or
   `{item_id, count}`; stackables merge to `stack_max`, non-stackables
   (stack_max 1) take one slot each. Ops return `{ok, reason, ...}`
-  and emit `inventory_changed` only on success. Persistence:
+  and emit `inventory_changed` only on success; `sort_compact()`
+  merges partial stacks and repacks slots ordered by
+  (category, display_name, item_id). Persistence:
   `character.json` at `FloorSaveSystem.save_root` — a FILE beside
   the floor dirs (`{"version", "inventory": to_dict()}`), loaded in
   `_ready`, flushed per mutation, checkpointed in `save_game()`.
@@ -613,24 +615,28 @@ Three pieces, all under `Scripts/Items/` + `Scripts/UI/`:
   bottom-left Panel — NOT the centered 9-patch chrome. Background
   is the FULL `Assets/UI/Sprites/inventory book/hand_holding_book.png`
   illustration (open-book spread + skeleton hand) via AtlasTexture
-  `BOOK_REGION` Rect2(9,47,240,208) — transparent margins only, so
-  pages AND hand show undistorted; flat PixelUi stylebox fallback
-  when missing. 240x208 at 640x360 (~37%x58% — the art is nearly
+  `BOOK_REGION` Rect2(1,26,249,230) — the UNION bbox of the static
+  art AND every Close Book frame (the anim tilts content up to
+  source y26/x1, so cropping at the static bbox clipped it);
+  flat PixelUi stylebox fallback when missing. 240x222 at 640x360
+  (~38%x62% — the art is nearly
   square, so a shorter panel can't show it without distortion);
   bottom-left is safe because DebugChat sits there but
   `DebugChat.any_open`/`InventoryPanel.any_open` mutually exclude
   the two panels. PAGED: `SLOTS_PER_PAGE` 28 (7x4 grid of 24px
   slots — the 7th column needed the outer side margins dropped
   14->10 to keep the 180px grid inside the 240px panel) pinned to
-  the parchment page area (panel y~18-120,
-  centered on PAGE_CENTER_Y 69, nudged GRID_SHIFT_X right via
+  the parchment page area (panel y~27-146,
+  centered on PAGE_CENTER_Y 87, nudged GRID_SHIFT_X right via
   asymmetric wrap margins); grid children are page-local while all
   data indices stay absolute (`_page * SLOTS_PER_PAGE + i`) —
   `_page_count`/`_page_slot_count`/`_set_page` derive from
   `slot_capacity`, so changing capacity re-pages automatically.
-  The bottom strip over the hand is a PAGER (`< 1 2 3 >` — arrows
-  disable at the ends, number buttons jump pages, current page is
-  gold); there is NO item info/status text anymore. OPEN/CLOSE
+  The bottom strip over the hand is a PAGER row (`Sort` `< 1 2 3 >`
+  `X` — arrows disable at the ends, number buttons jump pages,
+  current page is gold; Sort calls `Inventory.sort_compact()` which
+  merges partial stacks and repacks by category/display_name, X
+  closes like I/Esc); there is NO item info/status text anymore. OPEN/CLOSE
   ANIMATION: `animations/Close Book/inventory_animation_0002-0010.png`
   (0001 is a fully transparent blank, auto-skipped by
   `_load_book_frames` via `get_used_rect`) — frame 0002 ≈ the
@@ -644,8 +650,21 @@ Three pieces, all under `Scripts/Items/` + `Scripts/UI/`:
   event's `global_position` through `_slot_index_at_point`, which
   returns absolute indices), click selects (highlight only),
   right-click splits half, drag ghost chip follows the cursor.
+  CROSS-PAGE DRAG: while a stack is held, hovering a pager arrow
+  flips the page once per entry, and pushing the cursor past
+  either side of the grid (within DRAG_EDGE_BAND vertically)
+  auto-pages every DRAG_PAGE_DWELL seconds — the absolute drag
+  index survives `_rebuild`, so the drop lands on the new page.
+  `_update_drag_paging_at(pos, delta)` takes the point as a param
+  (warp_mouse can't move the cursor headless; `_canvas_rect` is
+  the Control->canvas rect helper — `xf * Rect2(0,0,size)`, NOT
+  `xf * get_rect()` which double-applies the parent-space
+  position offset).
   `InventoryPanel.any_open(tree)` is in every modal guard list
-  like the other panels.
+  like the other panels — EXCEPT `Player._world_ui_blocked`, which
+  deliberately omits it: the book is a corner widget, so the
+  player can walk with the inventory open (it still blocks
+  building, other panels, and chat).
 - `DebugChat /give <item> [count]` — TEMPORARY dev command for
   manual testing (Tab-completes item ids, routes through
   `add_item` so capacity/stack rules apply).

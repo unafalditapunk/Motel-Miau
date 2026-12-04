@@ -230,6 +230,59 @@ func split_stack(slot_index: int, amount: int) -> Dictionary:
 	inventory_changed.emit()
 	return {"ok": true, "reason": &"", "slot": target}
 
+## Sort + compact in one pass: stackables merge into the fewest
+## possible stacks (counts summed, then re-chunked at stack_max),
+## non-stackables stay one-per-slot, and every entry is ordered by
+## (category, display_name, item_id) then packed from slot 0 —
+## trailing slots end up null. Emits inventory_changed only when
+## the arrangement actually changed. Returns {ok, changed}.
+func sort_compact() -> Dictionary:
+	_ensure_slots()
+	var units: Array = []
+	var totals := {}
+	for slot in slots:
+		if not (slot is Dictionary):
+			continue
+		var item_id := StringName(slot.get("item_id", &""))
+		var count := int(slot.get("count", 0))
+		if count <= 0 or not ItemCatalog.has(item_id):
+			continue
+		if ItemCatalog.stack_max(item_id) > 1:
+			totals[item_id] = int(totals.get(item_id, 0)) + count
+		else:
+			for i in count:
+				units.append({"item_id": item_id, "count": 1})
+	for item_id in totals:
+		var remaining := int(totals[item_id])
+		var cap := ItemCatalog.stack_max(item_id)
+		while remaining > 0:
+			var put := mini(cap, remaining)
+			units.append({"item_id": item_id, "count": put})
+			remaining -= put
+	units.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var da := ItemCatalog.def(StringName(a["item_id"]))
+		var db := ItemCatalog.def(StringName(b["item_id"]))
+		var ka := "%s|%s|%s" % [str(da.get("category", "")),
+			str(da.get("display_name", "")), str(a["item_id"])]
+		var kb := "%s|%s|%s" % [str(db.get("category", "")),
+			str(db.get("display_name", "")), str(b["item_id"])]
+		return ka < kb)
+	var before := slots.duplicate()
+	for i in slots.size():
+		slots[i] = null
+	# Compaction can never exceed capacity: merging only reduces
+	# the slot count, non-stackables keep one slot per unit.
+	for i in mini(units.size(), slots.size()):
+		slots[i] = units[i]
+	var changed := false
+	for i in slots.size():
+		if slots[i] != before[i]:
+			changed = true
+			break
+	if changed:
+		inventory_changed.emit()
+	return {"ok": true, "reason": &"", "changed": changed}
+
 # ------------------------------------------------------------------
 # Serialization
 # ------------------------------------------------------------------

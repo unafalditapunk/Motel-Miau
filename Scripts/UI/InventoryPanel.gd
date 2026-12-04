@@ -17,8 +17,9 @@ extends CanvasLayer
 ##   pager arrows / page numbers      -> switch inventory pages
 ## Slots are paged SLOTS_PER_PAGE at a time; the visible page maps
 ## 1:1 onto absolute Inventory.slots indices via _page.
-## While open it blocks world interaction via
-## InventoryPanel.any_open().
+## any_open() still blocks modal interactions (building, panels,
+## chat), but NOT movement — the book is a corner widget and the
+## player can walk with it open.
 
 signal panel_toggled(is_open: bool)
 
@@ -61,6 +62,11 @@ const BOOK_SLIDE_TIME := 0.18
 const PAGE_CENTER_Y := 87.0
 ## Nudge the grid right of the pages' center line.
 const GRID_SHIFT_X := 2.0
+## Cross-page drag: pushing the cursor past either side of the grid
+## (within this vertical band around it) auto-pages on a dwell
+## timer; hovering the pager arrows flips once per entry instead.
+const DRAG_EDGE_BAND := 14.0
+const DRAG_PAGE_DWELL := 0.35
 
 var panel_open := false:
 	set(value):
@@ -101,12 +107,18 @@ var _press_slot := -1
 var _drag_from := -1
 ## Slot currently under the cursor mid-drag, for the drop highlight.
 var _hover_index := -1
+## Active cross-page drag zone (-1 left / +1 right / 0 none) and
+## the dwell timer that rate-limits side-edge auto-paging.
+var _drag_zone := 0
+var _drag_zone_t := 0.0
 ## Currently displayed page (0-based) — grid children are
 ## page-local, every data index is absolute (page*SLOTS_PER_PAGE+i).
 var _page := 0
 var _prev_button: Button
 var _next_button: Button
 var _pages_box: HBoxContainer
+var _sort_button: Button
+var _close_button: Button
 var _inv: Inventory
 ## Live slot Panels in grid order — rebuilt alongside the grid so
 ## style refreshes don't need a full rebuild.
@@ -165,6 +177,7 @@ func _process(delta: float) -> void:
 	if hovered != _hover_index:
 		_hover_index = hovered
 		_refresh_slot_styles()
+	_update_drag_paging(delta)
 
 func _unhandled_input(event: InputEvent) -> void:
 	if not (event is InputEventKey):
@@ -282,7 +295,10 @@ func _page_count() -> int:
 	return int(ceil(float(_inv.slot_capacity) / SLOTS_PER_PAGE))
 
 func _set_page(page: int) -> void:
-	_page = clampi(page, 0, _page_count() - 1)
+	page = clampi(page, 0, _page_count() - 1)
+	if page == _page:
+		return
+	_page = page
 	_rebuild()
 
 ## Pager chrome: prev/next arrows disabled at the ends, one number
@@ -303,6 +319,14 @@ func _refresh_pager() -> void:
 				Color(0.95, 0.85, 0.55))
 		btn.pressed.connect(_set_page.bind(i))
 		_pages_box.add_child(btn)
+
+## Sort button: merges partial stacks and packs everything to the
+## front ordered by category/name — Inventory emits
+## inventory_changed, which rebuilds the grid.
+func _on_sort_pressed() -> void:
+	_ensure_inventory()
+	if _inv != null:
+		_inv.sort_compact()
 
 ## Small outlined button for the pager row — readable over the
 ## dark hand art at the panel's bottom edge.
@@ -465,6 +489,8 @@ func _finish_drag(from: int, target: int) -> void:
 	var drag_from := _drag_from
 	_drag_from = -1
 	_hover_index = -1
+	_drag_zone = 0
+	_drag_zone_t = 0.0
 	if _inv == null or from < 0:
 		_refresh_slot_styles()
 		return
@@ -493,6 +519,56 @@ func _finish_drag(from: int, target: int) -> void:
 	# failures leave the grid untouched, so repaint styles either way.
 	_refresh_slot_styles()
 
+## Cross-page drag paging. While a stack is held, hovering a pager
+## arrow flips the page once per entry; pushing the cursor past
+## either side of the grid (inside a vertical band around it)
+## auto-pages on a dwell timer so you can drag across all pages
+## without releasing. The grid rect is page-invariant, so the zone
+## math stays valid across rebuilds.
+func _update_drag_paging(delta: float) -> void:
+	_update_drag_paging_at(get_viewport().get_mouse_position(), delta)
+
+## Position-parameterized core — _process feeds it the live cursor;
+## tests feed it canvas-space points directly (warp_mouse is a
+## no-op headless, so input simulation can't reach this code).
+func _update_drag_paging_at(pos: Vector2, delta: float) -> void:
+	var zone := 0
+	var dwell := false
+	# Hit-tests run in the same canvas-transform space
+	# _slot_index_at_point uses for drop targets.
+	if _prev_button != null and _canvas_rect(_prev_button).has_point(pos):
+		zone = -1
+	elif _next_button != null and _canvas_rect(_next_button).has_point(pos):
+		zone = 1
+	elif _grid != null:
+		var grid_rect := _canvas_rect(_grid)
+		var band_top := grid_rect.position.y - DRAG_EDGE_BAND
+		var band_bottom := grid_rect.end.y + DRAG_EDGE_BAND
+		if pos.y >= band_top and pos.y <= band_bottom:
+			if pos.x < grid_rect.position.x:
+				zone = -1
+				dwell = true
+			elif pos.x > grid_rect.end.x:
+				zone = 1
+				dwell = true
+	if zone != _drag_zone:
+		_drag_zone = zone
+		_drag_zone_t = 0.0
+		if zone != 0:
+			_set_page(_page + zone)
+	elif zone != 0 and dwell:
+		_drag_zone_t += delta
+		if _drag_zone_t >= DRAG_PAGE_DWELL:
+			_drag_zone_t = 0.0
+			_set_page(_page + zone)
+
+## Control rect in canvas space — xf maps the control's local
+## origin (top-left) already, so pair it with a zero-based rect;
+## get_rect().position is parent-space and would double-apply.
+func _canvas_rect(control: Control) -> Rect2:
+	return control.get_global_transform_with_canvas() \
+		* Rect2(Vector2.ZERO, control.size)
+
 ## Shows the dragged stack's icon + count in the ghost. Called on
 ## drag press; _process keeps it glued to the cursor until release.
 func _update_drag_ghost(index: int) -> void:
@@ -514,6 +590,8 @@ func _cancel_drag() -> void:
 	_press_slot = -1
 	_drag_from = -1
 	_hover_index = -1
+	_drag_zone = 0
+	_drag_zone_t = 0.0
 	if _drag_ghost != null:
 		_drag_ghost.visible = false
 	_refresh_slot_styles()
@@ -777,6 +855,10 @@ func _build_ui() -> void:
 	pager_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_pager.add_child(pager_row)
 
+	_sort_button = _make_pager_button("Sort")
+	_sort_button.pressed.connect(_on_sort_pressed)
+	pager_row.add_child(_sort_button)
+
 	_prev_button = _make_pager_button("<")
 	_prev_button.pressed.connect(func() -> void: _set_page(_page - 1))
 	pager_row.add_child(_prev_button)
@@ -789,6 +871,10 @@ func _build_ui() -> void:
 	_next_button = _make_pager_button(">")
 	_next_button.pressed.connect(func() -> void: _set_page(_page + 1))
 	pager_row.add_child(_next_button)
+
+	_close_button = _make_pager_button("X")
+	_close_button.pressed.connect(close)
+	pager_row.add_child(_close_button)
 
 	_fit_to_viewport()
 	_build_drag_ghost()

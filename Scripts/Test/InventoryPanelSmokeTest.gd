@@ -45,6 +45,12 @@ func _process(_delta: float) -> bool:
 	# need a couple of idle frames before slot-center math is real.
 	if _frames == 3:
 		_run_checks()
+	# Cross-page drag runs a frame later: _run_checks fires many
+	# _rebuilds in one frame, so queue_free'd slot/pager children
+	# still inflate container minimums and nothing has re-sorted —
+	# button/grid rects are only real once the tree settles.
+	if _frames == 4:
+		_run_cross_page()
 	if _frames < 5:
 		return false
 	if is_instance_valid(_panel):
@@ -340,3 +346,84 @@ func _run_checks() -> void:
 		and inv2.count_of(RELIC) == _inv.count_of(RELIC),
 		"UI-driven mutations should persist and reload identically")
 	inv2.queue_free()
+
+## --- 14. Cross-page drag -------------------------------------
+## Runs on frame 4 (see _process) once layout has settled. While a
+## stack is held, the cursor past the grid's side edge auto-pages
+## on a dwell timer, and hovering a pager arrow flips once per
+## entry. Positions go through _update_drag_paging_at — warp_mouse
+## can't move the cursor headless, but this is the same code
+## _process feeds.
+func _run_cross_page() -> void:
+	_panel._set_page(0)
+	_inv.slots[10] = {"item_id": MAT, "count": 4}
+	_press(10)
+	_expect(_panel._drag_from == 10, "occupied slot should arm a drag")
+	var grid_rect := _panel._canvas_rect(_panel._grid)
+	var right_edge := Vector2(grid_rect.end.x + 20.0,
+		grid_rect.get_center().y)
+	# Entering the right edge flips immediately (page 0 -> 1).
+	_panel._update_drag_paging_at(right_edge, 0.016)
+	_expect(_panel._page == 1,
+		"cursor past the grid's right edge should flip to page 2")
+	_expect(_panel._drag_from == 10,
+		"page flip must not cancel the armed drag")
+	# Holding the edge keeps flipping on the dwell timer
+	# (page 1 -> 2, the last page).
+	_panel._update_drag_paging_at(right_edge,
+		InventoryPanel.DRAG_PAGE_DWELL + 0.01)
+	_expect(_panel._page == 2,
+		"holding the edge should auto-page again after the dwell")
+	# Pager arrows are edge-triggered: prev flips back to page 2,
+	# next returns to page 3 — once per entry, no dwell repeat.
+	var prev_rect := _panel._canvas_rect(_panel._prev_button)
+	_panel._update_drag_paging_at(prev_rect.get_center(), 0.016)
+	_expect(_panel._page == 1,
+		"prev arrow mid-drag should flip back a page")
+	var next_rect := _panel._canvas_rect(_panel._next_button)
+	_panel._update_drag_paging_at(next_rect.get_center(), 0.016)
+	_expect(_panel._page == 2,
+		"next arrow mid-drag should flip forward a page")
+	# Drop on page-3 local slot 3 = absolute 59 while the drag is
+	# still armed from page-1 slot 10.
+	_release(3)
+	_expect(_inv.slot_at(10) == null \
+		and _inv.slot_at(59) is Dictionary \
+		and _inv.slot_at(59).get("item_id") == MAT \
+		and int(_inv.slot_at(59).get("count", 0)) == 4,
+		"cross-page drag should move absolute slot 10 -> 59")
+	_expect(not _panel._drag_ghost.visible,
+		"drag ghost should hide after the cross-page drop")
+	_expect(_panel._drag_zone == 0,
+		"drag zone state should reset after release")
+
+	# --- 15. Sort + close buttons ---
+	# Scramble known entries, press Sort: stackables merge to the
+	# fewest stacks and everything packs to the front ordered by
+	# (category, display_name) — material/Herb, material/Material,
+	# then relic.
+	for i in _inv.slots.size():
+		_inv.slots[i] = null
+	_inv.slots[5] = {"item_id": HERB, "count": 4}
+	_inv.slots[11] = {"item_id": HERB, "count": 8}
+	_inv.slots[2] = {"item_id": MAT, "count": 3}
+	_inv.slots[7] = {"item_id": MAT, "count": 6}
+	_inv.slots[9] = {"item_id": RELIC, "count": 1}
+	_panel._sort_button.pressed.emit()
+	_expect(_inv.slot_at(0) is Dictionary \
+		and _inv.slot_at(0).get("item_id") == HERB \
+		and int(_inv.slot_at(0).get("count", 0)) == 12,
+		"sort should merge herbs into one 12-stack at slot 0")
+	_expect(_inv.slot_at(1) is Dictionary \
+		and _inv.slot_at(1).get("item_id") == MAT \
+		and int(_inv.slot_at(1).get("count", 0)) == 9,
+		"sort should merge materials into one 9-stack at slot 1")
+	_expect(_inv.slot_at(2) is Dictionary \
+		and _inv.slot_at(2).get("item_id") == RELIC,
+		"sort should place the relic at slot 2")
+	_expect(_inv.slot_at(3) == null,
+		"sort should compact — slot 3 stays empty")
+	# X closes the panel through the same path as I/Esc.
+	_panel._close_button.pressed.emit()
+	_expect(not _panel.panel_open,
+		"X button should close the inventory panel")
