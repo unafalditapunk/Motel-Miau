@@ -13,7 +13,7 @@ extends RefCounted
 ##                 (&"material", &"relic", ...); future equipment
 ##                 and crafting read it
 ##   icon          String     — texture path for the slot icon
-##                 (empty until real item art lands)
+##                 (empty -> PixelUi placeholder swatch)
 ##   stack_max     int        — max count per slot stack; 1 means
 ##                 the item is NON-stackable and every unit takes
 ##                 its own slot
@@ -46,6 +46,87 @@ const ITEMS := {
 		"category": &"material",
 		"icon": "",
 		"stack_max": 30,
+		"properties": {},
+	},
+	# --- Real items (Assets/UI/Sprites/items/) ---
+	&"bronze_coin": {
+		"display_name": "Bronze Coin",
+		"description": "A plain bronze coin.",
+		"category": &"currency",
+		"icon": "res://Assets/UI/Sprites/items/a_bronze_coin.png",
+		"stack_max": 99,
+		"properties": {},
+	},
+	&"silver_coin": {
+		"display_name": "Silver Coin",
+		"description": "A shiny silver coin.",
+		"category": &"currency",
+		"icon": "res://Assets/UI/Sprites/items/a_silver_coin.png",
+		"stack_max": 99,
+		"properties": {},
+	},
+	&"gold_coin": {
+		"display_name": "Gold Coin",
+		"description": "A valuable gold coin.",
+		"category": &"currency",
+		"icon": "res://Assets/UI/Sprites/items/a_gold_coin.png",
+		"stack_max": 99,
+		"properties": {},
+	},
+	&"bloody_canine_tooth": {
+		"display_name": "Bloody Canine Tooth",
+		"description": "A canine tooth caked in blood.",
+		"category": &"material",
+		"icon": "res://Assets/UI/Sprites/items/a_bloody_canine_tooth.png",
+		"stack_max": 10,
+		"properties": {},
+	},
+	&"bloody_incisor_tooth": {
+		"display_name": "Bloody Incisor Tooth",
+		"description": "An incisor tooth caked in blood.",
+		"category": &"material",
+		"icon": "res://Assets/UI/Sprites/items/a_bloody_incisor_tooth.png",
+		"stack_max": 10,
+		"properties": {},
+	},
+	&"bloody_molar_tooth": {
+		"display_name": "Bloody Molar Tooth",
+		"description": "A molar tooth caked in blood.",
+		"category": &"material",
+		"icon": "res://Assets/UI/Sprites/items/a_bloody_molar_tooth.png",
+		"stack_max": 10,
+		"properties": {},
+	},
+	&"bloody_premolar_tooth": {
+		"display_name": "Bloody Premolar Tooth",
+		"description": "A premolar tooth caked in blood.",
+		"category": &"material",
+		"icon": "res://Assets/UI/Sprites/items/a_bloody_premolar_tooth.png",
+		"stack_max": 10,
+		"properties": {},
+	},
+	&"glass_of_blue_slime_water": {
+		"display_name": "Glass of Blue Slime Water",
+		"description": "A glass of glowing blue slime water.",
+		"category": &"consumable",
+		"icon": "res://Assets/UI/Sprites/items/a_glass_of_blue_slime_water.png",
+		"stack_max": 10,
+		"properties": {},
+	},
+	&"cookie_with_cream": {
+		"display_name": "Cookie with Cream",
+		"description": "A cookie stuffed with cream.",
+		"category": &"consumable",
+		"icon": "res://Assets/UI/Sprites/items/a_cookie_with_cream.png",
+		"stack_max": 10,
+		"properties": {},
+	},
+	&"dirty_ball_of_bog": {
+		"display_name": "Dirty Ball of Bog",
+		"description": "A grimy clump of bog.",
+		"category": &"material",
+		"icon": "res://Assets/UI/Sprites/items/a_dirty_ball_of_bog.png",
+		"stack_max": 20,
 		"properties": {},
 	},
 }
