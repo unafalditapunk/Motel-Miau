@@ -151,10 +151,25 @@ func place_at(coordinates: Vector2i) -> bool:
 		return false
 	if placed != null:
 		_apply_flip(placed)
+		_shove_enemies_off(placed)
 	return placed != null
 
 func place_block_at(coordinates: Vector2i) -> bool:
 	return place_at(coordinates)
+
+## A fresh block/furniture may sit on live enemies — CombatManager
+## shoves them to the nearest free standable cell so they never end
+## up inside geometry (and encounters always find standable starts).
+func _shove_enemies_off(block: Block) -> void:
+	if room == null:
+		return
+	var manager := get_tree().get_first_node_in_group(&"combat_managers") as CombatManager
+	if manager == null:
+		return
+	var world_cells: Array[Vector2i] = []
+	for local in block.occupied_cells():
+		world_cells.append(local + room.cell_origin)
+	manager.shove_enemies_off_cells(room, world_cells)
 
 func try_remove_at_mouse() -> bool:
 	if not construction_mode:

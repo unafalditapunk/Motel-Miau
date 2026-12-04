@@ -136,9 +136,10 @@ func play_lunge(actor: Node2D, toward: Vector2, strength := 1.0) -> void:
 ## Rising "-N" combat text built from the damage-number digit
 ## sprites — sign glyph + one sprite per digit, shadow+main,
 ## chained along the iso step and centered on `pos`.
-func spawn_damage_number(pos: Vector2, amount: int, color: Color) -> void:
+func spawn_damage_number(pos: Vector2, amount: int, color: Color,
+		size_mult := 1.0) -> void:
 	_spawn_hit_number(pos, "minus sign", amount, color,
-		"DamageNumber", DAMAGE_NUMBER_DIR)
+		"DamageNumber", DAMAGE_NUMBER_DIR, size_mult)
 
 ## Rising "+N" for heals (Hope turns).
 func spawn_heal_number(pos: Vector2, amount: int) -> void:
@@ -151,13 +152,15 @@ func spawn_heal_number(pos: Vector2, amount: int) -> void:
 ## quick fade. Distinct timing from play_time_cost keeps the
 ## feedbacks readable apart.
 func _spawn_hit_number(pos: Vector2, sign_key: String, amount: int,
-		tint: Color, group_name: String, texture_dir: String) -> void:
+		tint: Color, group_name: String, texture_dir: String,
+		size_mult := 1.0) -> void:
 	var keys := _glyph_keys(sign_key, amount)
 	var group := _spawn_glyph_group(keys, pos, tint, group_name,
 		texture_dir)
-	group.scale = Vector2.ONE * HIT_POP
+	var settle := Vector2.ONE * size_mult
+	group.scale = Vector2.ONE * HIT_POP * size_mult
 	var tween := group.create_tween().set_parallel()
-	tween.tween_property(group, "scale", Vector2.ONE, HIT_POP_SECONDS)
+	tween.tween_property(group, "scale", settle, HIT_POP_SECONDS)
 	tween.tween_property(group, "position:y",
 		group.position.y - HIT_RISE, HIT_LIFE) \
 		.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
@@ -337,6 +340,33 @@ static func _glyph_texture(key: String, directory: String) -> Texture2D:
 		push_warning("CombatVfx: missing number sprite '%s'." % path)
 	_glyph_tex_cache[cache_key] = texture
 	return texture
+
+## Brief white-hot flash on the struck combatant — the "contact"
+## beat that makes a hit read as landing. Uses self_modulate so it
+## stacks on top of any modulate tint (fallback-tinted enemies) and
+## decays back to neutral; retriggers cleanly on rapid hits.
+func play_hit_flash(target: Node2D, big := false) -> void:
+	var sprite := _actor_sprite(target)
+	if sprite == null:
+		return
+	var peak := 2.8 if big else 2.3
+	sprite.self_modulate = Color(peak, peak, peak)
+	var tween := sprite.create_tween()
+	tween.tween_property(sprite, "self_modulate", Color.WHITE, 0.16) \
+		.set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
+
+## The AnimatedSprite2D inside a combatant node — both Player and
+## CombatEnemy name their visual child "Visual".
+func _actor_sprite(node: Node2D) -> AnimatedSprite2D:
+	if node == null or not is_instance_valid(node):
+		return null
+	var direct := node.get_node_or_null("Visual") as AnimatedSprite2D
+	if direct != null:
+		return direct
+	for child in node.get_children():
+		if child is AnimatedSprite2D:
+			return child as AnimatedSprite2D
+	return null
 
 ## Soul-wisp poof where a defeated combatant stood.
 func play_death_wisp(pos: Vector2) -> void:

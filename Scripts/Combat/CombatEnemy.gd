@@ -45,6 +45,9 @@ const FEET_ANCHOR_DROP := 4.0
 ## Horizontal nudge (px, positive = right) on top of the auto-measured
 ## foot-center correction. Mirrors Player.FEET_ANCHOR_SHIFT_X.
 const FEET_ANCHOR_SHIFT_X := 0.0
+## Whole-sprite hop while a path-slide tween runs — same idea as
+## Player.WALK_BOB_PX, kept subtler for the smaller mobs.
+const WALK_BOB_PX := 1.3
 
 ## Grid direction → art dir name, identical mapping to Player:
 ## (0,1) = screen down-left = south-west, (1,0) = down-right =
@@ -122,6 +125,9 @@ var _root := ""
 ## clips use taller canvases; measuring them would float the sprite.
 var _rotation_textures: Dictionary = {}
 var _move_tween: Tween
+var _visual_rest_y := 0.0
+var _bob_time := 0.0
+var _bob_active := false
 var _mode := VisualMode.IDLE
 ## Action clip queued while a path slide is still running; played by
 ## _on_path_done when the tween drains.
@@ -542,9 +548,20 @@ func _exit_tree() -> void:
 ## sprite's feet — same convention as Player._depth_for_screen_position.
 ## Without this the enemy keeps the START cell's z_index for the whole
 ## slide and slides behind carpet/tiles of the cells it enters.
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
 	if _tween_running():
 		_update_depth()
+		# Whole-sprite hop while the path slide runs; the walk clip's
+		# own frames keep playing underneath.
+		_bob_time += delta
+		_bob_active = true
+		if _visual != null:
+			_visual.position.y = _visual_rest_y \
+				- WALK_BOB_PX * absf(sin(_bob_time * 9.0))
+	elif _bob_active:
+		_bob_active = false
+		if _visual != null:
+			_visual.position.y = _visual_rest_y
 
 ## Applies (or clears) the owning room's neighbor-deemphasis material.
 ## CombatManager passes the SAME ShaderMaterial instance the room
@@ -720,6 +737,7 @@ func _update_visual_metrics() -> void:
 	_visual.position.x = _idle_feet_center_x()
 	_visual.position.y = -base_height * 0.5 + FEET_ANCHOR_DROP \
 		+ _idle_bottom_margin()
+	_visual_rest_y = _visual.position.y
 
 func _apply_visual_offset() -> void:
 	if _visual == null or grid == null:
@@ -732,3 +750,4 @@ func _apply_visual_offset() -> void:
 	_visual.position.y = -base_height * 0.5 + FEET_ANCHOR_DROP \
 		+ _idle_bottom_margin() \
 		+ float(_anim_y_offsets.get(_visual.animation, 0.0))
+	_visual_rest_y = _visual.position.y

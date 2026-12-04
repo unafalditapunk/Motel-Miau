@@ -627,6 +627,12 @@ func _process(delta: float) -> void:
 	# steps keep the smoothstep ease so taps accelerate/decelerate.
 	var eased := t if _move_linear else t * t * (3.0 - 2.0 * t)
 	position = _move_from.lerp(_move_to, eased)
+	# Whole-sprite hop: peaks mid-step, zero at both ends — reads as
+	# a small bound per cell and stays seamless across chained steps.
+	if visual != null and visual.sprite_frames != null:
+		var bob := -WALK_BOB_PX * sin(t * PI)
+		visual.position.y = _visual_base_y \
+			+ _animation_y_offset(visual.animation) + bob
 	var visual_elevation := lerpf(_move_elev_from, _move_elev_to, eased)
 	z_index = _depth_for_screen_position(_depth_sample_position(position), visual_elevation)
 	if t >= 1.0:
@@ -997,6 +1003,9 @@ const CAMERA_FACE_HEIGHT := 40.0
 ## auto-measured foot-center correction — same manual-tweak role as
 ## FEET_ANCHOR_DROP but for the sideways axis.
 const FEET_ANCHOR_SHIFT_X := -4.0
+## Whole-sprite hop applied to the visual while a step plays —
+## peaks mid-step, zero at both ends so chained steps stay seamless.
+const WALK_BOB_PX := 1.8
 
 ## Plain frame loader — unlike _load_walk_frames it never samples
 ## down via walk_frame_count (that knob is walk-cycle-only).

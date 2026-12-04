@@ -71,6 +71,10 @@ const WANDER_MAX_STEP := 1.0
 ## Ambient hops slide slower than combat steps (0.12s/cell) so the
 ## enemy reads as idling around the room instead of rushing.
 const WANDER_STEP_SECONDS := 0.22
+## Build-mode shove: path budget for relocating a foe standing on a
+## freshly placed block — wider than a wander hop since the foe may
+## be ringed by other enemies.
+const SHOVE_BUDGET := 10
 ## Administration Mode spawn director: every SPAWN_INTERVAL seconds
 ## each configured room picks AT MOST ONE under-filled
 ## FloorRoomSpec.enemy_spawns entry (random when several qualify)
@@ -119,6 +123,12 @@ var _pending_ability_fx := &""
 ## Player HP snapshot for Hope heal detection on turn changes.
 var _prev_player_hp := -1
 var _hit_stop_armed := false
+## Consecutive-hit escalation: target combatant id -> {n, t}.
+## Hits inside HIT_STREAK_WINDOW_MS ramp number size + shake.
+var _hit_streaks := {}
+var _hurt_layer: CanvasLayer
+var _hurt_material: ShaderMaterial
+var _hurt_tween: Tween = null
 
 var _player_combatant: Combatant
 var _enemy_combatant: Combatant
@@ -254,6 +264,21 @@ func _ready() -> void:
 	vfx = CombatVfx.new()
 	vfx.name = "CombatVfx"
 	add_child(vfx)
+	# Player-hurt vignette: screen-space red edge pulse on layer 4 —
+	# above the world canvas and AmbientLight grade (2), below
+	# CombatUI (5) and every panel layer, so UI stays untouched.
+	_hurt_layer = CanvasLayer.new()
+	_hurt_layer.name = "HurtFlash"
+	_hurt_layer.layer = 4
+	add_child(_hurt_layer)
+	var hurt_rect := ColorRect.new()
+	hurt_rect.name = "Grade"
+	hurt_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	hurt_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hurt_material = ShaderMaterial.new()
+	_hurt_material.shader = preload("res://Shaders/HurtFlash.gdshader")
+	hurt_rect.material = _hurt_material
+	_hurt_layer.add_child(hurt_rect)
 	loot_panel = ChestLootPanel.new()
 	loot_panel.name = "ChestLootPanel"
 	add_child(loot_panel)
@@ -811,13 +836,23 @@ func _on_attack_resolved(actor: Combatant, target: Combatant,
 ## damage arrives here too (resolver emits attack_resolved for it);
 ## _pending_ability_fx retints the impact and suppresses the melee
 ## slash so e.g. Putrid Phlegm reads as a glob, not a punch.
+## Wind-up beat: the actor's lunge starts immediately (it IS the
+## anticipation), then the contact package — slash, impact, flash,
+## damage number, flinch, shake, hit-stop — lands
+## IMPACT_ANTICIPATION later. ignore_time_scale keeps the beat
+## honest even if a prior hit-stop is still dilating time.
+const IMPACT_ANTICIPATION := 0.09
+## Consecutive hits on the same target inside this window escalate
+## number size and shake — rewards aggression.
+const HIT_STREAK_WINDOW_MS := 1500
+const HIT_STREAK_MAX_COUNT := 5
+
 func _combat_feedback(actor: Combatant, target: Combatant,
 		damage: int) -> void:
 	if vfx == null or player == null or player.room == null:
 		return
 	var ability_id := _pending_ability_fx
 	_pending_ability_fx = &""
-	var actor_node := _combatant_node(actor.id)
 	var actor_pos := _cell_canvas_pos(actor.cell)
 	var target_pos := _cell_canvas_pos(target.cell)
 	var impact_color := Color(1.0, 0.85, 0.55)
@@ -839,6 +874,8 @@ func _combat_feedback(actor: Combatant, target: Combatant,
 			impact_color = Color(0.6, 0.18, 0.22)
 			slash_color = Color(0.8, 0.3, 0.3)
 			big = true
+	var streak := _note_hit(target.id)
+	var actor_node := _combatant_node(actor.id)
 	# Lunges skip while the actor is mid-slide (its tween owns
 	# position) — attacks normally resolve standing still.
 	var actor_busy := actor_node is CombatEnemy \
@@ -846,31 +883,78 @@ func _combat_feedback(actor: Combatant, target: Combatant,
 	if actor_node != null and is_instance_valid(actor_node) \
 			and not actor_busy:
 		vfx.play_lunge(actor_node, target_pos)
-		if not skip_slash:
-			var angle := (target_pos - actor_pos).angle()
-			vfx.play_slash(actor_pos + (target_pos - actor_pos) * 0.35,
-				angle, slash_color)
-	vfx.play_impact(target_pos, impact_color, big)
-	vfx.spawn_damage_number(target_pos, damage,
-		Color(1.0, 0.45, 0.4) if target.id == PLAYER_ID
-		else Color(1.0, 0.8, 0.35))
+	get_tree().create_timer(IMPACT_ANTICIPATION, true, false, true) \
+		.timeout.connect(_combat_impact.bind({
+			"actor_id": actor.id, "target_id": target.id,
+			"actor_pos": actor_pos, "target_pos": target_pos,
+			"impact_color": impact_color, "slash_color": slash_color,
+			"big": big, "skip_slash": skip_slash, "damage": damage,
+			"target_is_player": target.id == PLAYER_ID,
+			"streak": streak,
+		}))
+
+## The contact half of _combat_feedback, fired IMPACT_ANTICIPATION
+## after the swing starts. Everything re-validates its nodes — the
+## fight can end inside the beat.
+func _combat_impact(payload: Dictionary) -> void:
+	if vfx == null:
+		return
+	var actor_node := _combatant_node(payload["actor_id"])
+	var target_node := _combatant_node(payload["target_id"])
+	var actor_pos: Vector2 = payload["actor_pos"]
+	var target_pos: Vector2 = payload["target_pos"]
+	var big := bool(payload["big"])
+	var streak := int(payload["streak"])
+	var size_scale := _streak_scale(streak)
+	if not bool(payload["skip_slash"]):
+		var angle := (target_pos - actor_pos).angle()
+		vfx.play_slash(actor_pos + (target_pos - actor_pos) * 0.35,
+			angle, payload["slash_color"], size_scale)
+	vfx.play_impact(target_pos, payload["impact_color"], big)
+	vfx.play_hit_flash(target_node, big)
+	vfx.spawn_damage_number(target_pos, int(payload["damage"]),
+		Color(1.0, 0.45, 0.4) if bool(payload["target_is_player"])
+		else Color(1.0, 0.8, 0.35), size_scale)
 	# Target flinch: jolt directly away from the attacker. Skipped
 	# while the target's own walk owns `position` (same guard the
-	# lunge uses for the actor) so the two never fight.
-	var target_node := _combatant_node(target.id)
+	# lunge uses for the actor) so the two never fight — and never
+	# applied to the player at all: its root position is asserted
+	# cell-exact by the walk, and the hurt vignette + red number +
+	# shake already sell the hit.
 	var target_busy := false
 	if target_node is CombatEnemy:
 		target_busy = (target_node as CombatEnemy).is_moving()
 	elif target_node == player:
-		target_busy = player._is_moving
+		target_busy = true
 	if target_node != null and is_instance_valid(target_node) \
 			and not target_busy:
 		var from_pos := actor_pos
 		if actor_node != null and is_instance_valid(actor_node):
 			from_pos = actor_node.position
 		vfx.play_flinch(target_node, from_pos)
-	_camera_shake(6.0 if big else 4.0)
+	_camera_shake((6.0 if big else 4.0) * (1.0 + 0.08 * float(streak - 1)))
 	_hit_stop()
+	if bool(payload["target_is_player"]):
+		_hurt_flash()
+
+## Consecutive hits on the same target inside the window count up;
+## outside it the streak restarts at 1.
+func _note_hit(target_id: StringName) -> int:
+	var now := Time.get_ticks_msec()
+	var count := 1
+	var entry: Variant = _hit_streaks.get(target_id)
+	if entry is Dictionary \
+			and now - int((entry as Dictionary).get("t", 0)) \
+				< HIT_STREAK_WINDOW_MS:
+		count = mini(int((entry as Dictionary).get("n", 1)) + 1,
+			HIT_STREAK_MAX_COUNT)
+	_hit_streaks[target_id] = {"n": count, "t": now}
+	return count
+
+## Damage-number size multiplier for a streak count: +12% per
+## consecutive hit, capped at +48%.
+func _streak_scale(streak: int) -> float:
+	return 1.0 + 0.12 * float(mini(streak - 1, 4))
 
 func _combatant_node(combatant_id: StringName) -> Node2D:
 	if combatant_id == PLAYER_ID:
@@ -928,6 +1012,21 @@ func _hit_stop() -> void:
 		func() -> void:
 			Engine.time_scale = previous
 			_hit_stop_armed = false)
+
+## Red edge pulse when the local player takes damage — fast attack,
+## slow decay so the burn lingers a beat after the hit.
+func _hurt_flash() -> void:
+	if _hurt_material == null:
+		return
+	if _hurt_tween != null and _hurt_tween.is_valid():
+		_hurt_tween.kill()
+	_hurt_tween = create_tween()
+	_hurt_tween.tween_method(_set_hurt_strength, 0.0, 0.2, 0.09)
+	_hurt_tween.tween_method(_set_hurt_strength, 0.2, 0.0, 0.8)
+
+func _set_hurt_strength(value: float) -> void:
+	if _hurt_material != null:
+		_hurt_material.set_shader_parameter(&"strength", value)
 
 ## Turns the player sprite toward the attacked enemy before its
 ## attack clip so the swing reads in the right direction.
@@ -1341,6 +1440,90 @@ func _pick_wander_cell(room: Room, foe: CombatEnemy, grid: CombatGrid) -> Vector
 	if candidates.is_empty():
 		return Vector2i(-1, -1)
 	return candidates[randi() % candidates.size()]
+
+# ------------------------------------------------------------------
+# Build-mode enemy shove
+# ------------------------------------------------------------------
+
+## Build Mode placed a block/furniture whose footprint covers live
+## enemies — shove each affected foe to the nearest reachable free
+## standable cell with the same hop animation wander uses.
+## world_cells are WORLD cells covered by the new block. Called by
+## BlockPlacementController after a successful local placement; no-op
+## without enemies in the room. A foe with no reachable cell falls
+## back to the nearest standable one (teleport) — the encounter-time
+## relocation still guards whatever remains unstandable.
+func shove_enemies_off_cells(room: Room, world_cells: Array) -> void:
+	if room == null or world_cells.is_empty() or room.grid == null \
+			or room.block_layer == null:
+		return
+	var covered := {}
+	for cell in world_cells:
+		covered[cell] = true
+	var grid := _room_grid_for(room)
+	var taken := _occupied_cells_for(room)
+	if player != null and is_instance_valid(player) and player.room == room:
+		taken[_player_world_cell()] = true
+	var displaced := false
+	for foe in enemies:
+		if foe == null or not is_instance_valid(foe) \
+				or foe.is_queued_for_deletion() or foe.death_pending \
+				or foe.room != room or not covered.has(foe.world_cell):
+			continue
+		if _shove_foe(room, grid, foe, taken):
+			displaced = true
+	if displaced:
+		_enemy_layout_version += 1
+		_mark_enemies_dirty()
+
+## Moves one foe off its (now covered) cell: nearest standable free
+## cell first, animated along a CombatGrid path; teleports to the
+## nearest option only when no path exists. `taken` accumulates dest
+## cells so two shoved foes never pick the same spot. Returns false
+## when the room has no free standable cell at all.
+func _shove_foe(room: Room, grid: CombatGrid, foe: CombatEnemy,
+		taken: Dictionary) -> bool:
+	var options: Array[Vector2i] = []
+	for y in room.size.y:
+		for x in room.size.x:
+			var local := Vector2i(x, y)
+			if not room.has_footprint_cell(local):
+				continue
+			var world := room.world_cell_coordinates(local)
+			if world == foe.world_cell or taken.has(world):
+				continue
+			if not grid.can_stand(world, foe.height_units):
+				continue
+			options.append(world)
+	if options.is_empty():
+		return false
+	options.sort_custom(func(a: Vector2i, b: Vector2i) -> bool:
+		var da := CombatGrid.get_distance(a, foe.world_cell)
+		var db := CombatGrid.get_distance(b, foe.world_cell)
+		if da != db:
+			return da < db
+		return a.x < b.x or (a.x == b.x and a.y < b.y))
+	var blocked: Array[Vector2i] = []
+	if player != null and is_instance_valid(player) and player.room == room:
+		blocked.append(_player_world_cell())
+	for other in enemies:
+		if other != foe and is_instance_valid(other) and not other.death_pending \
+				and other.room == room:
+			blocked.append(other.world_cell)
+	for cell in options:
+		var path := grid.get_path(foe.world_cell,
+			grid.stand_elevation_at(foe.world_cell), cell,
+			SHOVE_BUDGET, foe.height_units, WANDER_MAX_STEP, blocked)
+		if path.size() >= 2:
+			foe.animate_to_path(path, WANDER_STEP_SECONDS)
+			taken[cell] = true
+			_roster_sync(foe)
+			return true
+	var fallback: Vector2i = options[0]
+	foe.place_at_world(fallback, grid.stand_elevation_at(fallback))
+	taken[fallback] = true
+	_roster_sync(foe)
+	return true
 
 # ------------------------------------------------------------------
 # Administration Mode: spawn director + hostile rooms
@@ -2322,6 +2505,7 @@ func _play_ability_vfx(ability_id: StringName, result: Dictionary,
 	if self_damage > 0:
 		vfx.spawn_damage_number(player.position, self_damage,
 			Color(1.0, 0.45, 0.4))
+		_hurt_flash()
 
 func refresh_highlights() -> void:
 	_update_move_hover()
@@ -2398,11 +2582,13 @@ func _apply_battle_start_cells(room: Room) -> void:
 	# caches must see the post-relocation cells.
 	_mark_enemies_dirty()
 
-## Guarantees unique battle-start cells. The player keeps its cell;
-## any foe sharing a taken cell bumps to the nearest free standable
-## room cell. add_combatant rejects duplicates, so without this a
-## stacked roster restore or edge-case mark would silently fail the
-## whole encounter registration.
+## Guarantees unique, standable battle-start cells. The player keeps
+## its cell; any foe sharing a taken cell OR standing on a cell that
+## stopped being standable (building placed on it, a chest blocker,
+## etc. — placement never checks enemy occupancy) bumps to the
+## nearest free standable room cell. add_combatant rejects both
+## cases, so without this a stacked roster restore or a built-on foe
+## would silently fail the whole encounter registration.
 func _dedupe_battle_start_cells(room: Room) -> void:
 	if combat_grid == null or room == null or player == null:
 		return
@@ -2412,7 +2598,9 @@ func _dedupe_battle_start_cells(room: Room) -> void:
 	for foe in _combat_enemies:
 		if foe == null or not is_instance_valid(foe):
 			continue
-		if not taken.has(foe.world_cell):
+		var unstandable := not combat_grid.can_stand(foe.world_cell,
+			foe.height_units)
+		if not taken.has(foe.world_cell) and not unstandable:
 			taken[foe.world_cell] = true
 			continue
 		var dest := _nearest_free_battle_cell(room, foe.world_cell,
