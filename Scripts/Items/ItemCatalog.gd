@@ -18,7 +18,10 @@ extends RefCounted
 ##                 the item is NON-stackable and every unit takes
 ##                 its own slot
 ##   properties    Dictionary — free-form future stats (equipment
-##                 bonuses, consumable effects, recipe inputs...)
+##                 bonuses, consumable effects, recipe inputs...);
+##                 "wallet": {"currency": id, "amount": n} marks
+##                 currency-form drops (coins/teeth) — taking one
+##                 credits the Wallet instead of a bag slot
 ##
 ## The TEST_* entries are placeholders that exist to exercise the
 ## stack/slot rules — they are NOT final game content.
@@ -55,7 +58,7 @@ const ITEMS := {
 		"category": &"currency",
 		"icon": "res://Assets/UI/Sprites/items/a_bronze_coin.png",
 		"stack_max": 99,
-		"properties": {},
+		"properties": {"wallet": {"currency": &"coins", "amount": 5}},
 	},
 	&"silver_coin": {
 		"display_name": "Silver Coin",
@@ -63,7 +66,7 @@ const ITEMS := {
 		"category": &"currency",
 		"icon": "res://Assets/UI/Sprites/items/a_silver_coin.png",
 		"stack_max": 99,
-		"properties": {},
+		"properties": {"wallet": {"currency": &"coins", "amount": 25}},
 	},
 	&"gold_coin": {
 		"display_name": "Gold Coin",
@@ -71,7 +74,7 @@ const ITEMS := {
 		"category": &"currency",
 		"icon": "res://Assets/UI/Sprites/items/a_gold_coin.png",
 		"stack_max": 99,
-		"properties": {},
+		"properties": {"wallet": {"currency": &"coins", "amount": 100}},
 	},
 	&"bloody_canine_tooth": {
 		"display_name": "Bloody Canine Tooth",
@@ -79,7 +82,7 @@ const ITEMS := {
 		"category": &"material",
 		"icon": "res://Assets/UI/Sprites/items/a_bloody_canine_tooth.png",
 		"stack_max": 10,
-		"properties": {},
+		"properties": {"wallet": {"currency": &"teeth", "amount": 1}},
 	},
 	&"bloody_incisor_tooth": {
 		"display_name": "Bloody Incisor Tooth",
@@ -87,7 +90,7 @@ const ITEMS := {
 		"category": &"material",
 		"icon": "res://Assets/UI/Sprites/items/a_bloody_incisor_tooth.png",
 		"stack_max": 10,
-		"properties": {},
+		"properties": {"wallet": {"currency": &"teeth", "amount": 1}},
 	},
 	&"bloody_molar_tooth": {
 		"display_name": "Bloody Molar Tooth",
@@ -95,7 +98,7 @@ const ITEMS := {
 		"category": &"material",
 		"icon": "res://Assets/UI/Sprites/items/a_bloody_molar_tooth.png",
 		"stack_max": 10,
-		"properties": {},
+		"properties": {"wallet": {"currency": &"teeth", "amount": 1}},
 	},
 	&"bloody_premolar_tooth": {
 		"display_name": "Bloody Premolar Tooth",
@@ -103,7 +106,7 @@ const ITEMS := {
 		"category": &"material",
 		"icon": "res://Assets/UI/Sprites/items/a_bloody_premolar_tooth.png",
 		"stack_max": 10,
-		"properties": {},
+		"properties": {"wallet": {"currency": &"teeth", "amount": 1}},
 	},
 	&"glass_of_blue_slime_water": {
 		"display_name": "Glass of Blue Slime Water",
@@ -148,3 +151,22 @@ static func display_name(item_id: StringName) -> String:
 
 static func stack_max(item_id: StringName) -> int:
 	return maxi(1, int(def(item_id).get("stack_max", 1)))
+
+## Wallet conversion for currency-form items: {"currency", "amount"}
+## credited per single item taken, or {} for normal items.
+static func wallet_value(item_id: StringName) -> Dictionary:
+	var props: Variant = def(item_id).get("properties", {})
+	if not (props is Dictionary):
+		return {}
+	var w: Variant = (props as Dictionary).get("wallet", {})
+	return w if w is Dictionary else {}
+
+## Slot icon texture: the catalog's icon path when it loads, else
+## the shared deterministic PixelUi placeholder swatch.
+static func icon_texture(item_id: StringName) -> Texture2D:
+	var icon_path := String(def(item_id).get("icon", ""))
+	if icon_path != "" and ResourceLoader.exists(icon_path):
+		var tex := load(icon_path) as Texture2D
+		if tex != null:
+			return tex
+	return PixelUi.placeholder_icon(item_id)

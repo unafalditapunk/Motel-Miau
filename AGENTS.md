@@ -439,7 +439,18 @@ Turn-based combat lives in `Scripts/Combat/`:
   `_victory_chest_cell`) — the E-keycap prompt (`CombatUI._prompt`)
   floats above it, and when chest and foe are both valid the
   CLOSEST one wins both the prompt and the E press (ties → chest).
-  Collect = fade/scale poof then queue_free. Only one
+  Collect opens the `ChestLootPanel` (Scripts/UI) instead of an
+  instant grab: E on a held chest shows the payload as a slot grid
+  — click takes a whole stack, E loots all that fits, Esc abandons
+  (chest despawns, unclaimed loot LOST). Currency-form items
+  (ItemCatalog `properties.wallet`) credit the Wallet on take;
+  everything else goes through `Inventory.add_item`, and whatever
+  doesn't fit stays in the chest (`VictoryChest.take_loot`/
+  `set_loot`/`dismiss`; `collect()` remains the loot-all path for
+  non-UI callers). While the panel is up `ChestLootPanel.any_open`
+  joins `_blocking_modal`, `Player._world_ui_blocked` and the
+  corner panels' `_can_open` — movement and other UI are locked.
+  Only one
   chest exists at a time: every encounter end clears it first, so
   defeat/draw/cancel never leave one and a second victory replaces
   it; `_on_floor_switched` also clears it, and
@@ -461,6 +472,23 @@ Turn-based combat lives in `Scripts/Combat/`:
   elevation, so the player can't walk through or over it; the
   blocker releases in `_exit_tree`, covering collect/floor-switch/
   teardown cleanup automatically.
+- Enemy loot: `EnemyCatalog` defs may carry `"loot"` — a drop table
+  `[{"item", "chance", "min", "max"}]` rolled ONCE per kill in
+  `_on_attack_resolved`'s death branch (`_roll_enemy_loot`,
+  `randi_range`/`randf` like the rest of the file). Counts merge
+  into `_pending_loot` ({item_id: count}); at encounter end a
+  player VICTORY packs it into the chest (`_drop_victory_chest(loot)`
+  / `_chest_wait_loot` across the deferred death-clip wait), while
+  defeat/draw/cancel grants it directly via `_grant_loot` so earned
+  drops are never lost. `_grant_loot` routes each stack: items with
+  `ItemCatalog.wallet_value()` (properties.wallet → {currency,
+  amount} per item — bronze 5¢, silver 25¢, gold 100¢, every tooth
+  variant = 1 tooth) credit `Wallet.add`, the rest go through
+  `Inventory.add_item`; it returns the UNGRANTED remainder which
+  stays in the chest, and trees with no Wallet/Inventory (bare
+  combat fixtures) treat loot as voided. Coin/tooth PNGs are
+  physical drops — they do NOT auto-deposit on kill; the pouch only
+  grows when the player takes them from the chest.
 - Enemy lifecycle policy: world state is only ALIVE or DEFEATED.
   Enemy HP is encounter-local (it lives on the Combatant, which
   dies with the session) — every encounter builds each foe's

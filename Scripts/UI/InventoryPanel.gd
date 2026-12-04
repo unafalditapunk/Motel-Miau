@@ -210,7 +210,8 @@ func _can_open() -> bool:
 			or CombatManager.any_active(get_tree()) \
 			or AvatarPanel.any_open(get_tree()) \
 			or DisciplinePanel.any_open(get_tree()) \
-			or DebugChat.any_open(get_tree()):
+			or DebugChat.any_open(get_tree()) \
+			or ChestLootPanel.any_open(get_tree()):
 		return false
 	if _controller == null:
 		_controller = get_tree().get_first_node_in_group(&"block_placement_controller") as BlockPlacementController
@@ -421,15 +422,10 @@ func _make_slot(index: int) -> Control:
 			slot.add_child(count_label)
 	return slot
 
-## Item icon: the catalog's texture path when it loads, else the
-## shared deterministic PixelUi placeholder swatch.
+## Item icon: catalog texture when present, else the shared
+## deterministic PixelUi placeholder swatch.
 func _item_icon(item_id: StringName) -> Texture2D:
-	var icon_path := String(ItemCatalog.def(item_id).get("icon", ""))
-	if icon_path != "" and ResourceLoader.exists(icon_path):
-		var tex := load(icon_path) as Texture2D
-		if tex != null:
-			return tex
-	return PixelUi.placeholder_icon(item_id)
+	return ItemCatalog.icon_texture(item_id)
 
 ## Visual state for one slot: drop-target highlight wins while a
 ## drag hovers it, then click-selection/drag-origin, then filled,

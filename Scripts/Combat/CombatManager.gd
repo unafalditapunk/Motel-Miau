@@ -109,6 +109,8 @@ var highlights: CombatHighlights
 var countdown: TurnCountdown
 ## Procedural combat effects (slashes, impacts, float texts, lunges).
 var vfx: CombatVfx
+## Victory-chest loot window — opens on E over a held chest.
+var loot_panel: ChestLootPanel
 var _camera: WorldCamera
 ## Ability id whose damage is resolving right now — set just before
 ## resolver.use_ability so _on_attack_resolved can tint the generic
@@ -211,6 +213,13 @@ var _victory_chest_cell := Vector2i.ZERO
 var _chest_wait_foes: Array = []
 ## Room the pending drop belongs to — leaving it cancels the wait.
 var _chest_wait_room: Room = null
+## Loot rolled by kills during the live encounter, waiting for the
+## end state: victory packs it into the chest, any other end grants
+## it directly so earned drops are never lost.
+var _pending_loot := {}
+## Loot held while the chest drop waits on death clips — leaving
+## the room cancels the wait AND the loot with it.
+var _chest_wait_loot := {}
 ## Live-enemy roster — in-memory persistence across floor switches.
 ## floor_id -> {"floor_ref": Floor, "rooms": {room_coords -> {
 ##   "enemies": [record]          # living foes only
@@ -245,6 +254,10 @@ func _ready() -> void:
 	vfx = CombatVfx.new()
 	vfx.name = "CombatVfx"
 	add_child(vfx)
+	loot_panel = ChestLootPanel.new()
+	loot_panel.name = "ChestLootPanel"
+	add_child(loot_panel)
+	loot_panel.bind(self)
 	countdown = TurnCountdown.new()
 	countdown.name = "TurnCountdown"
 	countdown.manager = self
@@ -322,13 +335,23 @@ func _unhandled_input(event: InputEvent) -> void:
 			or key_event.keycode == INTERACT_KEY:
 		if key_event.echo:
 			return
+		# The loot window owns E/Esc while it's up — leave the event
+		# unhandled so ChestLootPanel._unhandled_input sees it.
+		if ChestLootPanel.any_open(get_tree()):
+			return
 		# Closest valid interactable wins — a held victory chest
 		# competes with the enemy on the same range rules, so E
 		# always triggers whatever the prompt is showing.
 		var chest_d := _chest_interact_distance()
 		var foe_d := _foe_interact_distance()
 		if chest_d >= 0 and (foe_d < 0 or chest_d <= foe_d):
-			_victory_chest.press_e()
+			if _victory_chest.is_held():
+				# Held chest opens the loot window instead of the
+				# old instant collect — taking is per-stack or E.
+				if not ChestLootPanel.any_open(get_tree()):
+					loot_panel.open_for(_victory_chest)
+			else:
+				_victory_chest.press_e()
 			get_viewport().set_input_as_handled()
 			return
 		if foe_d >= 0 and try_interact():
@@ -377,7 +400,8 @@ static func _combat_step_direction(keycode: Key) -> Vector2i:
 ## INTERACT_RANGE — so the chest's E behaves exactly like a foe's.
 func _chest_interact_distance() -> int:
 	if _victory_chest == null or not is_instance_valid(_victory_chest) \
-			or not _victory_chest.is_held():
+			or not _victory_chest.is_held() \
+			or ChestLootPanel.any_open(get_tree()):
 		return -1
 	if session != null or player == null or not is_instance_valid(player) \
 			or player.room == null or player._is_moving \
@@ -557,7 +581,7 @@ func _blocking_modal() -> bool:
 	var tree := get_tree()
 	return FloorPanel.any_open(tree) or AvatarPanel.any_open(tree) \
 			or DisciplinePanel.any_open(tree) or InventoryPanel.any_open(tree) \
-			or CurrencyPanel.any_open(tree) \
+			or CurrencyPanel.any_open(tree) or ChestLootPanel.any_open(tree) \
 			or DebugChat.any_open(tree) \
 			or FloorEditor.any_active(tree) or TransitionOverlay.any_active(tree)
 
@@ -775,6 +799,7 @@ func _on_attack_resolved(actor: Combatant, target: Combatant,
 			# Defeated stays defeated: the roster record dies with
 			# the foe so floor-switch restores never bring it back.
 			_roster_remove(target_foe as CombatEnemy)
+			_roll_enemy_loot(target_foe as CombatEnemy)
 		# play_death flips death_pending — foes leave the "live"
 		# set the per-frame caches filter on.
 		_mark_enemies_dirty()
@@ -947,16 +972,23 @@ func _on_encounter_ended(_state: int, end_reason: int, winning_team: StringName)
 	_clear_victory_chest()
 	_chest_wait_foes.clear()
 	_chest_wait_room = null
+	_chest_wait_loot.clear()
 	if player_won:
 		# Victory pose: plays once and holds — no-ops for avatars
 		# without a "Winning Pose" folder.
 		if player != null and is_instance_valid(player):
 			player.play_winning()
 		if dying.is_empty():
-			_drop_victory_chest()
+			_drop_victory_chest(_pending_loot)
 		else:
 			_chest_wait_foes = dying
 			_chest_wait_room = player.room if player != null else null
+			_chest_wait_loot = _pending_loot.duplicate()
+	else:
+		# Kills already banked their loot — a lost/cancelled fight
+		# still pays out what was earned before it ended.
+		_grant_loot(_pending_loot)
+	_pending_loot.clear()
 	if ui != null:
 		ui.show_result(text)
 		ui.set_prompt(Vector2.ZERO, false)
@@ -1018,7 +1050,7 @@ func _teardown_session() -> void:
 ## World-space child of vfx — positions are canvas coords, the same
 ## space _cell_canvas_pos produces, but computed through the room
 ## probe grid since combat_grid is already torn down.
-func _drop_victory_chest() -> void:
+func _drop_victory_chest(loot: Dictionary = {}) -> void:
 	_clear_victory_chest()
 	if player == null or not is_instance_valid(player) or player.room == null:
 		return
@@ -1059,7 +1091,8 @@ func _drop_victory_chest() -> void:
 	var pos := room.grid.grid_to_screen_position(Vector2(cell), elev) \
 		+ Vector2(0.0, room.grid.tile_height * 0.5)
 	var local := room.local_cell_coordinates(cell)
-	chest.setup(pos, room.block_layer, local)
+	chest.setup(pos, room.block_layer, local, loot)
+	chest.grant_callback = _grant_loot
 	# Depth-sort like a 1x1 furniture block on its cell: the chest
 	# only draws over the player when it truly stands in front,
 	# instead of a flat z_index painting it on top everywhere.
@@ -1082,13 +1115,16 @@ func _update_chest_drop_wait() -> void:
 			or player.room != _chest_wait_room:
 		_chest_wait_foes.clear()
 		_chest_wait_room = null
+		_chest_wait_loot.clear()
 		return
 	for foe in _chest_wait_foes:
 		if is_instance_valid(foe):
 			return
 	_chest_wait_foes.clear()
 	_chest_wait_room = null
-	_drop_victory_chest()
+	var loot := _chest_wait_loot
+	_chest_wait_loot = {}
+	_drop_victory_chest(loot)
 
 ## The chest only lives in the room it dropped in — stepping through
 ## a portal to another room (same floor) despawns it, same as a
@@ -1104,12 +1140,78 @@ func _update_victory_chest_room() -> void:
 func _clear_victory_chest() -> void:
 	_chest_wait_foes.clear()
 	_chest_wait_room = null
+	_chest_wait_loot.clear()
 	_victory_chest_room = null
 	_victory_chest_cell = Vector2i.ZERO
 	if _victory_chest != null:
 		if is_instance_valid(_victory_chest):
 			_victory_chest.queue_free()
 		_victory_chest = null
+
+# ------------------------------------------------------------------
+# Loot
+# ------------------------------------------------------------------
+
+## Rolls the foe's EnemyCatalog loot table once per kill and merges
+## the counts into _pending_loot — the victory chest (or the direct
+## payout on a lost fight) carries whatever accumulated.
+func _roll_enemy_loot(foe: CombatEnemy) -> void:
+	if foe == null or foe.enemy_id == &"":
+		return
+	for entry in EnemyCatalog.loot_table(foe.enemy_id):
+		if randf() >= float(entry.get("chance", 0.0)):
+			continue
+		var lo := int(entry.get("min", 1))
+		var hi := int(entry.get("max", lo))
+		var n := randi_range(mini(lo, hi), maxi(lo, hi))
+		if n <= 0:
+			continue
+		# "item" may be a single id or a list — a list picks one id
+		# at random ("any tooth" style drops).
+		var item_ref: Variant = entry.get("item", &"")
+		var item_id := StringName(&"")
+		if item_ref is Array:
+			var pool := item_ref as Array
+			if pool.is_empty():
+				continue
+			item_id = StringName(pool[randi() % pool.size()])
+		else:
+			item_id = StringName(item_ref)
+		if item_id == &"":
+			continue
+		_pending_loot[item_id] = int(_pending_loot.get(item_id, 0)) + n
+
+## Grants a {item_id: count} loot dict through the session economy:
+## currency-form items (ItemCatalog properties.wallet) credit the
+## Wallet, everything else goes through Inventory.add_item. Returns
+## the UNGRANTED remainder — whatever didn't fit stays in the chest.
+## Trees without a Wallet/Inventory (bare combat fixtures) treat the
+## loot as voided so chest collection still completes.
+func _grant_loot(loot: Dictionary) -> Dictionary:
+	var wallet := Wallet.find(get_tree())
+	var inv := Inventory.find(get_tree())
+	if wallet == null and inv == null:
+		return {}
+	var remaining := {}
+	for item_id in loot:
+		var count := int(loot[item_id])
+		if count <= 0:
+			continue
+		var wv := ItemCatalog.wallet_value(item_id)
+		if not wv.is_empty() and wallet != null:
+			var wres: Dictionary = wallet.add(
+				StringName(wv.get("currency", &"")),
+				int(wv.get("amount", 0)) * count)
+			if bool(wres.get("ok", false)):
+				continue
+		if inv != null:
+			var ires: Dictionary = inv.add_item(item_id, count)
+			var left := count - int(ires.get("added", 0))
+			if left > 0:
+				remaining[item_id] = left
+		else:
+			remaining[item_id] = count
+	return remaining
 
 # ------------------------------------------------------------------
 # Ambient wander (prototype enemy, Normal Mode only)

@@ -28,6 +28,14 @@ enum State { DROP, OPEN, HELD, GONE }
 var _state := State.DROP
 var _sprite: AnimatedSprite2D
 var _ground := Vector2.ZERO
+## Loot payload: {item_id: count} rolled by CombatManager on the
+## kills that won the encounter. Granted through grant_callback on
+## collect — the chest itself knows nothing about Wallet/Inventory.
+var _loot := {}
+## func(loot: Dictionary) -> Dictionary returning the UNGRANTED
+## remainder. Invalid callback = legacy behavior (loot voided,
+## chest always collects) for fixtures without an economy.
+var grant_callback := Callable()
 ## Runtime collision: the chest's LOCAL cell on its room's
 ## BlockLayer. Registered in setup, released in _exit_tree so every
 ## cleanup path (collect, floor switch, encounter end) frees it.
@@ -60,8 +68,10 @@ func _ready() -> void:
 ## blocker_layer/blocker_cell register a runtime collision on the
 ## chest's cell (local coords) — pass null to skip.
 func setup(ground_pos: Vector2, blocker_layer: BlockLayer = null,
-		blocker_cell: Vector2i = Vector2i.ZERO) -> void:
+		blocker_cell: Vector2i = Vector2i.ZERO,
+		payload: Dictionary = {}) -> void:
 	_ground = ground_pos
+	_loot = payload.duplicate()
 	_blocker_layer = blocker_layer
 	_blocker_cell = blocker_cell
 	if _blocker_layer != null and is_instance_valid(_blocker_layer):
@@ -87,6 +97,24 @@ func _exit_tree() -> void:
 
 func is_held() -> bool:
 	return _state == State.HELD
+
+## Loot stacks sorted by display name — [{item_id, count}] for the
+## loot UI (and tests). Empty while the chest holds nothing.
+func loot_stacks() -> Array:
+	var stacks: Array = []
+	for item_id in _loot:
+		var count := int(_loot[item_id])
+		if count > 0:
+			stacks.append({"item_id": item_id, "count": count})
+	stacks.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return ItemCatalog.display_name(
+			StringName(a["item_id"])) < ItemCatalog.display_name(
+			StringName(b["item_id"])))
+	return stacks
+
+## Items still inside — the loot UI renders from this live dict.
+func loot() -> Dictionary:
+	return _loot
 
 ## World position used to anchor the E-keycap prompt.
 func prompt_anchor() -> Vector2:
@@ -163,9 +191,39 @@ func _on_animation_finished() -> void:
 	_sprite.pause()
 	_state = State.HELD
 
+## Removes up to `count` of item_id from the payload — the loot UI
+## calls this with whatever the grant actually placed.
+func take_loot(item_id: StringName, count: int) -> void:
+	var left := int(_loot.get(item_id, 0)) - count
+	if left > 0:
+		_loot[item_id] = left
+	else:
+		_loot.erase(item_id)
+
+## Replaces the payload with whatever the grant could not place.
+func set_loot(payload: Dictionary) -> void:
+	_loot = payload.duplicate()
+
+## Despawns WITHOUT granting — the loot UI's abandon path (Esc)
+## and its empty-chest close both land here.
+func dismiss() -> void:
+	if _state == State.HELD:
+		_begin_gone()
+
 func collect() -> void:
 	if _state != State.HELD:
 		return
+	# Grant through the owner (CombatManager -> Wallet/Inventory).
+	# Whatever doesn't fit stays inside and the chest remains held —
+	# the player can try again after freeing bag space.
+	if grant_callback.is_valid():
+		var remaining: Variant = grant_callback.call(_loot)
+		if remaining is Dictionary and not (remaining as Dictionary).is_empty():
+			_loot = (remaining as Dictionary).duplicate()
+			return
+	_begin_gone()
+
+func _begin_gone() -> void:
 	_state = State.GONE
 	var fade := create_tween().set_parallel()
 	fade.tween_property(self, "modulate:a", 0.0, COLLECT_SECONDS)

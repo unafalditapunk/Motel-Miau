@@ -367,6 +367,24 @@ func _test_attack_and_victory() -> void:
 	_expect(chest == null or chest.get_parent() == _manager.vfx,
 		"chest should be a world-space child of CombatVfx")
 	if chest != null:
+		# Loot payload API: the chest carries a {item_id: count}
+		# dict rolled from the kills; take/set mutate it for the
+		# loot UI's per-stack grabs.
+		_expect(chest.loot() is Dictionary, "chest should expose a loot dict")
+		chest.set_loot({&"test_material": 3})
+		var stacks := chest.loot_stacks()
+		_expect(stacks.size() == 1 and int(stacks[0]["count"]) == 3,
+			"loot_stacks should report the payload, got %s" % str(stacks))
+		chest.take_loot(&"test_material", 1)
+		_expect(int(chest.loot().get(&"test_material", 0)) == 2,
+			"take_loot should decrement the stack")
+		# No Wallet/Inventory in this fixture — the grant voids the
+		# loot so collect() still completes (legacy path).
+		_expect(_manager._grant_loot({&"test_material": 1}).is_empty(),
+			"grant without an economy should report nothing left")
+		_expect(_manager._pending_loot.is_empty(),
+			"pending loot should be cleared once the encounter ends")
+		chest.set_loot({})
 		_expect(chest.press_e(), "E on a shown chest must be consumed")
 
 # ------------------------------------------------------------------

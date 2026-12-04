@@ -31,6 +31,11 @@ extends RefCounted
 ##   blocks_tall  int        — visual height in blocks for UI
 ##                 portraits (absent = 1; combat logic uses the
 ##                 foe's own height_units, this is cosmetic only)
+##   loot         Array      — drop table rolled once per kill:
+##                 [{"item": item_id or [item_ids], "chance": 0..1,
+##                   "min": n, "max": n}] — an item LIST picks one
+##                 id at random ("any tooth"); counts accumulate
+##                 into the victory chest's payload
 ##
 ## Fields beyond hp/art/name are optional — legacy defs keep the
 ## original melee behavior.
@@ -39,6 +44,16 @@ const SLIME := &"slime"
 const CRAWLER := &"crawler"
 const GREEN_SLIME := &"baby_green_slime"
 const WHITE_SLIME := &"baby_white_slime"
+
+## Shared slime drops: 1-2 bronze coins every kill, plus a 10%
+## shot at ONE random bloody tooth (the four sprites are cosmetic
+## variants of the same currency).
+const SLIME_LOOT := [
+	{"item": &"bronze_coin", "chance": 1.0, "min": 1, "max": 2},
+	{"item": [&"bloody_canine_tooth", &"bloody_incisor_tooth",
+		&"bloody_molar_tooth", &"bloody_premolar_tooth"],
+		"chance": 0.1, "min": 1, "max": 1},
+]
 
 const ENEMIES := {
 	SLIME: {
@@ -49,12 +64,19 @@ const ENEMIES := {
 		"attacks_per_turn": 2,
 		"move_budget": 3,
 		"blocks_tall": 1,
+		"loot": SLIME_LOOT + [
+			{"item": &"glass_of_blue_slime_water", "chance": 0.8, "min": 1, "max": 1},
+		],
 	},
 	CRAWLER: {
 		"display_name": "Crawler",
 		"root": "res://Assets/Enemies/crawler",
 		"hp": 12,
 		"blocks_tall": 1,
+		"loot": [
+			{"item": &"bronze_coin", "chance": 0.5, "min": 1, "max": 3},
+			{"item": &"bloody_canine_tooth", "chance": 0.35, "min": 1, "max": 1},
+		],
 	},
 	GREEN_SLIME: {
 		"display_name": "Baby Green Slime",
@@ -65,6 +87,9 @@ const ENEMIES := {
 		"move_budget": 3,
 		"ai": &"hit_and_run",
 		"blocks_tall": 1,
+		"loot": SLIME_LOOT + [
+			{"item": &"dirty_ball_of_bog", "chance": 0.8, "min": 1, "max": 1},
+		],
 	},
 	WHITE_SLIME: {
 		"display_name": "Baby White Slime",
@@ -77,6 +102,9 @@ const ENEMIES := {
 		"heal_amount": 4,
 		"heal_every": 2,
 		"blocks_tall": 1,
+		"loot": SLIME_LOOT + [
+			{"item": &"cookie_with_cream", "chance": 0.8, "min": 1, "max": 1},
+		],
 	},
 }
 
@@ -100,3 +128,7 @@ static func root(enemy_id: StringName) -> String:
 
 static func hp(enemy_id: StringName) -> int:
 	return int(def(enemy_id).get("hp", 8))
+
+## Drop table for the enemy — [] when the def has no loot.
+static func loot_table(enemy_id: StringName) -> Array:
+	return def(enemy_id).get("loot", [])
