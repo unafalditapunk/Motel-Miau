@@ -665,14 +665,41 @@ Three pieces, all under `Scripts/Items/` + `Scripts/UI/`:
   deliberately omits it: the book is a corner widget, so the
   player can walk with the inventory open (it still blocks
   building, other panels, and chat).
+- `Wallet` (Node, group `wallets`, `Wallet.find(tree)`): currency
+  balances `{coins, teeth}` — coins stored as integer CENTS
+  (302 = "3$ 2¢"), teeth plain count. `CURRENCIES` holds display
+  metadata (label/color, list order). Ops `add`/`remove` return
+  `{ok, reason}` and emit `wallet_changed`; persistence is the
+  `"wallet"` block of the SAME character.json (read-modify-write
+  preserves the `"inventory"` block both ways).
+- `CurrencyPanel` (CanvasLayer, `U` key, layer 68): the coin pouch —
+  docks bottom-left in the SAME slot as the inventory book, so the
+  two can never occupy it at once. `slot_busy(tree)` on BOTH panels
+  = `panel_open or anim != idle`; pressing U while the book is up
+  (or I while the pouch is up) sets the requester's `_pending_open`
+  and closes the sibling — its `_process` opens the queued panel
+  once the slot goes fully idle, and a successful immediate open
+  clears the sibling's pending flag (last hotkey wins). Pouch art:
+  `Assets/UI/Sprites/coin pouch/coin_pouch_open.png` +
+  `Animations/Open Purse/coin_pouch_animation_0002-0011.png` —
+  frames run CLOSED->OPEN (opposite of the book), so opening plays
+  them forward, closing reversed; same slide-in/out diagonal,
+  `POUCH_REGION` Rect2(1,10,220,246) union bbox, 200x224 panel,
+  list hides during animation. Content is a centered VBox — one
+  row per `Wallet.CURRENCIES` entry, coins as `$ ¢`, teeth plain,
+  per-currency `Wallet.color_of` tint + dark outline. `any_open`
+  joins every modal guard list EXCEPT `Player._world_ui_blocked`
+  (walk with it open, same as the book).
 - `DebugChat /give <item> [count]` — TEMPORARY dev command for
   manual testing (Tab-completes item ids, routes through
   `add_item` so capacity/stack rules apply).
 
 Tests: `InventorySmokeTest` (data core), `InventoryPersistenceSmokeTest`
 (character.json round-trips), `InventoryPanelSmokeTest` (UI + drag
-via gui_input/_input at computed slot centers) — all redirect
-`FloorSaveSystem.save_root` to `user://smoke_inventory*` scratch.
+via gui_input/_input at computed slot centers),
+`CurrencyPanelSmokeTest` (wallet ops, U-open list render, book<->pouch
+slot queuing via forced anim-idle, character.json round-trip) — all
+redirect `FloorSaveSystem.save_root` to `user://smoke_*` scratch.
 
 ## Multiplayer quick start
 

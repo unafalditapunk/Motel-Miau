@@ -557,6 +557,7 @@ func _blocking_modal() -> bool:
 	var tree := get_tree()
 	return FloorPanel.any_open(tree) or AvatarPanel.any_open(tree) \
 			or DisciplinePanel.any_open(tree) or InventoryPanel.any_open(tree) \
+			or CurrencyPanel.any_open(tree) \
 			or DebugChat.any_open(tree) \
 			or FloorEditor.any_active(tree) or TransitionOverlay.any_active(tree)
 

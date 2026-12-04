@@ -50,6 +50,7 @@ TESTS=(
     InventorySmokeTest
     InventoryPersistenceSmokeTest
     InventoryPanelSmokeTest
+    CurrencyPanelSmokeTest
     MipmapsSmokeTest
 )
 

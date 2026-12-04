@@ -49,6 +49,7 @@ $Tests = @(
     "InventorySmokeTest",
     "InventoryPersistenceSmokeTest",
     "InventoryPanelSmokeTest",
+    "CurrencyPanelSmokeTest",
     "MipmapsSmokeTest"
 )
 

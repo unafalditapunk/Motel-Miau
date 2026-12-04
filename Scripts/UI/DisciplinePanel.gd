@@ -68,7 +68,8 @@ func _can_open() -> bool:
 			or TransitionOverlay.any_active(get_tree()) \
 			or CombatManager.any_active(get_tree()) \
 			or AvatarPanel.any_open(get_tree()) \
-			or InventoryPanel.any_open(get_tree()):
+			or InventoryPanel.any_open(get_tree()) \
+			or CurrencyPanel.any_open(get_tree()):
 		return false
 	if _controller == null:
 		_controller = get_tree().get_first_node_in_group(&"block_placement_controller") as BlockPlacementController

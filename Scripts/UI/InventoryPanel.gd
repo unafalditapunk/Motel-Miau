@@ -114,6 +114,9 @@ var _drag_zone_t := 0.0
 ## Currently displayed page (0-based) — grid children are
 ## page-local, every data index is absolute (page*SLOTS_PER_PAGE+i).
 var _page := 0
+## Set when I was pressed while the currency pouch owned the
+## shared bottom-left slot — opens once it goes fully idle.
+var _pending_open := false
 var _prev_button: Button
 var _next_button: Button
 var _pages_box: HBoxContainer
@@ -164,6 +167,11 @@ func _input(event: InputEvent) -> void:
 
 func _process(delta: float) -> void:
 	_tick_book_animation(delta)
+	# A queued open fires the moment the sibling pouch's slot is
+	# fully idle (closed AND animation finished).
+	if _pending_open and not CurrencyPanel.slot_busy(get_tree()):
+		_pending_open = false
+		open()
 	if _drag_from < 0:
 		if _drag_ghost != null:
 			_drag_ghost.visible = false
@@ -191,7 +199,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 		return
 	if key_event.keycode == TOGGLE_KEY and _can_open():
-		open()
+		_try_open()
 		get_viewport().set_input_as_handled()
 
 ## True when nothing else owns the keyboard — the same Normal-Mode
@@ -211,6 +219,25 @@ func _can_open() -> bool:
 func open() -> void:
 	panel_open = true
 
+## Opens immediately, or queues behind the currency pouch's close
+## animation when it owns the shared bottom-left slot. A
+## successful immediate open cancels any pending sibling open so
+## the LAST hotkey wins.
+func _try_open() -> void:
+	if CurrencyPanel.slot_busy(get_tree()):
+		_pending_open = true
+		for node in get_tree().get_nodes_in_group(&"currency_panels"):
+			var panel := node as CurrencyPanel
+			if panel != null:
+				panel.close()
+		return
+	_pending_open = false
+	for node in get_tree().get_nodes_in_group(&"currency_panels"):
+		var panel := node as CurrencyPanel
+		if panel != null:
+			panel._pending_open = false
+	open()
+
 func close() -> void:
 	panel_open = false
 
@@ -228,6 +255,18 @@ static func any_open(tree: SceneTree) -> bool:
 	for node in tree.get_nodes_in_group(&"inventory_panels"):
 		var panel := node as InventoryPanel
 		if panel != null and panel.panel_open:
+			return true
+	return false
+
+## True while this panel owns the shared bottom-left slot — open
+## OR still animating. The sibling pouch queues its open behind
+## this going false.
+static func slot_busy(tree: SceneTree) -> bool:
+	if tree == null:
+		return false
+	for node in tree.get_nodes_in_group(&"inventory_panels"):
+		var panel := node as InventoryPanel
+		if panel != null and (panel.panel_open or panel._book_anim != BookAnim.CLOSED):
 			return true
 	return false
 

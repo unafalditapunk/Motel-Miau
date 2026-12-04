@@ -11,6 +11,7 @@ const FLOOR_PANEL_SCRIPT := preload("res://Scripts/UI/FloorPanel.gd")
 const AVATAR_PANEL_SCRIPT := preload("res://Scripts/UI/AvatarPanel.gd")
 const DISCIPLINE_PANEL_SCRIPT := preload("res://Scripts/UI/DisciplinePanel.gd")
 const INVENTORY_PANEL_SCRIPT := preload("res://Scripts/UI/InventoryPanel.gd")
+const CURRENCY_PANEL_SCRIPT := preload("res://Scripts/UI/CurrencyPanel.gd")
 const DEBUG_CHAT_SCRIPT := preload("res://Scripts/UI/DebugChat.gd")
 const TRANSITION_OVERLAY_SCRIPT := preload("res://Scripts/UI/TransitionOverlay.gd")
 const SAVE_KEY := KEY_F5
@@ -53,6 +54,8 @@ var _discipline_panel: DisciplinePanel
 var _character_progression: CharacterProgression
 var _inventory: Inventory
 var _inventory_panel: InventoryPanel
+var _wallet: Wallet
+var _currency_panel: CurrencyPanel
 var _floor_editor: FloorEditor
 var _net_manager: MultiplayerManager
 var combat_manager: CombatManager
@@ -134,6 +137,8 @@ func _ready() -> void:
 	_build_discipline_panel()
 	_build_inventory()
 	_build_inventory_panel()
+	_build_wallet()
+	_build_currency_panel()
 	_build_debug_chat()
 	_build_floor_editor()
 	_build_transition_overlay()
@@ -277,6 +282,22 @@ func _build_inventory_panel() -> void:
 	_inventory_panel.name = "InventoryPanel"
 	add_child(_inventory_panel)
 
+## Session currency balances (coins/teeth) — same character.json
+## file as the inventory, "wallet" block beside "inventory".
+func _build_wallet() -> void:
+	_wallet = Wallet.new()
+	_wallet.name = "Wallet"
+	add_child(_wallet)
+
+## U-key currency pouch. Reads the Wallet node live via
+## Wallet.find — shares the inventory's bottom-left dock and
+## plays its own open/close animation; the two panels queue
+## behind each other through _pending_open.
+func _build_currency_panel() -> void:
+	_currency_panel = CURRENCY_PANEL_SCRIPT.new()
+	_currency_panel.name = "CurrencyPanel"
+	add_child(_currency_panel)
+
 ## Minecraft-style chat/command line (Enter). Normal Mode only —
 ## /setlevel drives CharacterProgression.
 func _build_debug_chat() -> void:
@@ -419,6 +440,8 @@ func save_game() -> void:
 	# change, so this only retries dirty state.
 	if _inventory != null:
 		_inventory.flush()
+	if _wallet != null:
+		_wallet.flush()
 	# Dedicated server: F5-style saves cover EVERY dirty floor, not
 	# just the bound world's active floor.
 	if _net_manager != null and _net_manager.dedicated_server:
