@@ -63,13 +63,6 @@ const KEYPAD_FPS := 8.0
 ## Gap between the keycap's bottom edge and the enemy's cell center —
 ## the sprite's head sits roughly 40-50px above its origin.
 const KEYPAD_GAP := 46.0
-## Health orb (bottom-left): tile000 = full HP … tile014 = near-dead.
-## The pack ships no tile013, so ORB_FRAMES lists the 14 real files;
-## the index is picked proportionally to hp/max_hp.
-const ORB_DIR := "res://Assets/UI/Sprites/health orb/"
-const ORB_FRAMES := [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14]
-const ORB_SIZE := 88.0
-const ORB_MARGIN := 0.0
 ## Turn timer hourglass (bottom-right): tile000 = full clock …
 ## tile015 = empty. Frame + number track the player's remaining
 ## turn seconds (CombatManager.TURN_TIME_SECONDS per turn).
@@ -82,9 +75,8 @@ const HG_SIZE := 88.0
 ## per frame and cropping would jitter the sprite.
 const HG_RESET_DIR := "res://Assets/UI/Sprites/hourglass/animations/Resetting/"
 const HG_RESET_FPS := 24.0
-## Corner-widget digit tints (the glyph rows themselves are built by
-## EdgyDigits, shared by the orb and the hourglass).
-const ORB_DIGIT_TINT := Color(0.80, 0.28, 0.22)
+## Corner-widget digit tint (hourglass) — the glyph rows themselves
+## are built by EdgyDigits, shared with HealthOrb.
 const HG_DIGIT_TINT := Color(0.85, 0.66, 0.40)
 ## "Leave Combat" break clips: a skeleton hand smashes each widget.
 ## Played once at the orb/hourglass screen positions on encounter
@@ -141,15 +133,21 @@ var _slot_box: HBoxContainer
 var _slot_ids: Array[StringName] = []
 var _slot_buttons: Array[Button] = []
 var _slot_icons: Array[TextureRect] = []
-## Health orb widgets (bottom-left, standalone).
-var _orb: Control
-var _orb_tex: TextureRect
-var _orb_hp: Label
-var _orb_digits: HBoxContainer
-var _orb_textures: Array[Texture2D] = []
-var _orb_show_percent := false
-var _orb_hp_val := 0
-var _orb_hp_max := 1
+## Health orb widget (bottom-left, standalone). Tests read the
+## `_orb*` names below, so they forward to the widget.
+var orb: HealthOrb
+var _orb: Control:
+	get:
+		return orb
+var _orb_tex: TextureRect:
+	get:
+		return orb.tex if orb != null else null
+var _orb_hp: Label:
+	get:
+		return orb.hp_label if orb != null else null
+var _orb_textures: Array:
+	get:
+		return orb.textures if orb != null else []
 ## Turn-timer hourglass widgets (bottom-right, standalone).
 var _hg: Control
 var _hg_tex: TextureRect
@@ -228,7 +226,7 @@ func _build() -> void:
 	_roster.offset_right = 6.0 + ROSTER_ROW
 	_roster.offset_top = 10.0
 	# Ends at the orb's top edge (orb is ORB_SIZE tall, flush bottom).
-	_roster.offset_bottom = -(ORB_SIZE + 10.0)
+	_roster.offset_bottom = -(HealthOrb.ORB_SIZE + 10.0)
 	_roster.add_theme_constant_override("separation", 4)
 	_roster.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_roster.visible = false
@@ -278,39 +276,10 @@ func _build() -> void:
 	# Health orb — bottom-left, standalone. The texture frame tracks
 	# player HP proportionally; a centered label carries the numbers.
 	# ------------------------------------------------------------------
-	_orb = Control.new()
-	_orb.anchor_top = 1.0
-	_orb.anchor_bottom = 1.0
-	_orb.offset_left = ORB_MARGIN
-	_orb.offset_top = -ORB_SIZE - ORB_MARGIN
-	_orb.offset_right = ORB_MARGIN + ORB_SIZE
-	_orb.offset_bottom = -ORB_MARGIN
-	_orb.mouse_filter = Control.MOUSE_FILTER_STOP
-	_orb.visible = false
-	_orb.gui_input.connect(_on_orb_gui_input)
-	add_child(_orb)
-
-	_orb_tex = TextureRect.new()
-	_orb_tex.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_orb_tex.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	_orb_tex.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	_orb_tex.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	_orb_tex.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_orb.add_child(_orb_tex)
-
-	_orb_hp = Label.new()
-	_orb_hp.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_orb_hp.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_orb_hp.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_orb_hp.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_orb_hp.add_theme_color_override(&"font_outline_color",
-		Color(0.0, 0.0, 0.0, 0.9))
-	_orb_hp.add_theme_constant_override(&"outline_size", 4)
-	PixelUi.style_label(_orb_hp, PixelUi.TEXT_COLOR, 10, true)
-	_orb_hp.visible = false
-	_orb.add_child(_orb_hp)
-	_orb_digits = EdgyDigits.make_row()
-	_orb.add_child(_orb_digits)
+	orb = HealthOrb.new()
+	orb.name = "Orb"
+	add_child(orb)
+	orb.build()
 
 	# ------------------------------------------------------------------
 	# Turn timer hourglass — bottom-right, standalone. Same treatment
@@ -411,7 +380,7 @@ func begin() -> void:
 	# Entering a fight: replay the Leave Combat break clips in
 	# reverse so the orb/hourglass look like they reassemble.
 	_play_break_clip(ORB_BREAK_DIR, _orb.get_global_rect().get_center(),
-		ORB_SIZE, true)
+		HealthOrb.ORB_SIZE, true)
 	_play_break_clip(HG_BREAK_DIR, _hg.get_global_rect().get_center(),
 		HG_SIZE, true)
 
@@ -446,49 +415,10 @@ func refresh() -> void:
 	_refresh_slot_states(my_turn, busy, pc)
 	manager.refresh_highlights()
 
-## Points the health orb at the frame matching hp/max_hp (full =
-## tile000, empty = tile014) and stamps the numeric readout in the
-## center. Textures load lazily on first combat refresh.
+## Forwards to the HealthOrb widget (tests call this name directly).
 func _set_orb(hp: int, max_hp: int) -> void:
-	if _orb_tex == null:
-		return
-	if _orb_textures.is_empty():
-		for i in ORB_FRAMES:
-			var tex := _load_cropped_frame(ORB_DIR, i)
-			if tex != null:
-				_orb_textures.append(tex)
-	if _orb_textures.is_empty():
-		return
-	# The art's opaque region is taller than wide — size the control
-	# to the texture aspect so KEEP_ASPECT_CENTERED fills it flush
-	# instead of letterboxing inside a square box.
-	var ts := _orb_textures[0].get_size()
-	if ts.y > 0:
-		_orb.offset_right = ORB_MARGIN + snappedf(
-			ORB_SIZE * ts.x / ts.y, 0.5)
-	var ratio := clampf(float(hp) / float(maxi(max_hp, 1)), 0.0, 1.0)
-	var idx := clampi(roundi((1.0 - ratio) * (_orb_textures.size() - 1)),
-		0, _orb_textures.size() - 1)
-	_orb_tex.texture = _orb_textures[idx]
-	_orb_hp.text = "%d/%d" % [hp, maxi(max_hp, 1)]
-	_orb_hp_val = hp
-	_orb_hp_max = maxi(max_hp, 1)
-	if _orb_show_percent:
-		var pct := int(round(ratio * 100.0))
-		EdgyDigits.set_row(_orb_digits, str(pct), "sign_per_cent",
-			ORB_DIGIT_TINT)
-	else:
-		EdgyDigits.set_row(_orb_digits, str(hp), "", ORB_DIGIT_TINT)
-
-## Clicking the orb flips its digit readout between raw HP and
-## HP percent — same sprites, percent adds the % sign.
-func _on_orb_gui_input(event: InputEvent) -> void:
-	var mb := event as InputEventMouseButton
-	if mb == null or not mb.pressed \
-			or mb.button_index != MOUSE_BUTTON_LEFT:
-		return
-	_orb_show_percent = not _orb_show_percent
-	_set_orb(_orb_hp_val, _orb_hp_max)
+	if orb != null:
+		orb.set_orb(hp, max_hp)
 
 static var _skill_icon_cache: Dictionary = {}
 
@@ -1175,7 +1105,7 @@ func show_result(text: String) -> void:
 	_orb.visible = false
 	_roster.visible = false
 	_hide_banner()
-	_play_break_clip(ORB_BREAK_DIR, orb_center, ORB_SIZE)
+	_play_break_clip(ORB_BREAK_DIR, orb_center, HealthOrb.ORB_SIZE)
 	_play_break_clip(HG_BREAK_DIR, hg_center, HG_SIZE)
 	_result.text = text
 	if text == "Victory!" and manager != null \
