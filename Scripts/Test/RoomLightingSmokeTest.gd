@@ -93,8 +93,9 @@ func _run_checks() -> void:
 	var catalog := load(FURNITURE_CATALOG_PATH) as FurnitureCatalog
 	var lamp := catalog.get_definition(&"luxury_lamp")
 	_expect(lamp != null, "luxury_lamp definition missing")
+	var lamp_node: Node = null
 	if lamp != null and _room.block_layer != null:
-		_room.block_layer.place_furniture(lamp, Vector2i(3, 3), 0.0, 0)
+		lamp_node = _room.block_layer.place_furniture(lamp, Vector2i(3, 3), 0.0, 0)
 	# DARK: material exists, mood active, lamp pool registered.
 	_set_light_and_refresh(FloorRoomSpec.LightType.DARK)
 	var mat := _material()
@@ -109,6 +110,28 @@ func _run_checks() -> void:
 		var tint := mat.get_shader_parameter(&"mood_tint") as Color
 		_expect(tint != null and tint.get_luminance() < 0.2,
 			"dark room mood_tint should be near-black")
+	# The lamp sprite itself is lighting-exempt: its material is the
+	# emissive variant (same shader, mood/sky/lamp uniforms off).
+	if lamp_node is CanvasItem:
+		var lamp_mat := (lamp_node as CanvasItem).material as ShaderMaterial
+		_expect(lamp_mat != null and lamp_mat != mat,
+			"lamp sprite should carry the emissive material, not the room material")
+		if lamp_mat != null:
+			_expect(is_equal_approx(float(lamp_mat.get_shader_parameter(&"mood_active")), 0.0)
+				and is_equal_approx(float(lamp_mat.get_shader_parameter(&"sky_grade")), 0.0)
+				and int(lamp_mat.get_shader_parameter(&"lamp_count")) == 0,
+				"emissive material should have all lighting uniforms off")
+	# Block light levels: the lamp's cell reaches 8, orthogonal
+	# neighbors 7 — per-level materials exist on the room's visuals.
+	var level_mats: Dictionary = _world.visuals._level_mats.get(_room, {})
+	_expect(level_mats.has(8),
+		"lamp's own cell should produce a level-8 material, got %s" % str(level_mats.keys()))
+	_expect(level_mats.has(7),
+		"cells surrounding the lamp should produce a level-7 material, got %s" % str(level_mats.keys()))
+	if level_mats.has(7):
+		var lmat7: ShaderMaterial = level_mats[7]
+		_expect(is_equal_approx(float(lmat7.get_shader_parameter(&"light_level")), 7.0),
+			"level-7 material should carry light_level=7")
 	# set_sky_grade pushes grade + camera uniforms onto materials.
 	var top := Color(0.2, 0.2, 0.35)
 	_world.visuals.set_sky_grade(top, Color(0.3, 0.3, 0.5), 720.0,

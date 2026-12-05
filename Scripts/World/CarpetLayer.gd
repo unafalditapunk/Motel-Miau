@@ -79,6 +79,13 @@ func _update_carpet_sprite(coordinates: Vector2i, cell: RoomCell) -> void:
 func _carpet_center(anchor: Vector2i, footprint: Vector2i) -> Vector2:
 	return Vector2(anchor) + Vector2(footprint - Vector2i.ONE) * 0.5
 
+## Assigns a material to one anchor cell's carpet sprite (light
+## levels); missing anchors/sprites are ignored.
+func apply_cell_material(coordinates: Vector2i, new_material: Material) -> void:
+	var sprite: Sprite2D = _carpets.get(coordinates)
+	if sprite != null and is_instance_valid(sprite):
+		sprite.material = new_material
+
 func refresh_depths() -> void:
 	_resync_carpets()
 

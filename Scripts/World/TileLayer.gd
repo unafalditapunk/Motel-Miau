@@ -100,6 +100,13 @@ func _tile_texture_for(coordinates: Vector2i, cell: RoomCell) -> Texture2D:
 			return crop
 	return def.sprite_texture
 
+## Assigns a material to one cell's floor sprite (light levels);
+## missing cells/sprites are ignored.
+func apply_cell_material(coordinates: Vector2i, new_material: Material) -> void:
+	var sprite: Sprite2D = _tiles.get(coordinates)
+	if sprite != null and is_instance_valid(sprite):
+		sprite.material = new_material
+
 func refresh_depths() -> void:
 	_resync_tiles()
 

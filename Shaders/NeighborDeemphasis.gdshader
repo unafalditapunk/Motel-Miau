@@ -33,6 +33,12 @@ uniform vec4 grade_bottom : source_color = vec4(1.0);
 // out under the grade. 1.0 = neutral, >1 = more saturated.
 uniform float grade_vibrance : hint_range(0.5, 2.0) = 1.0;
 uniform float screen_height_px = 1080.0;
+// Static block-light level baked per sprite by RoomVisuals: sprites
+// near a lamp get their own material with light_level 1-8, which
+// lerps the ambient multiplier toward warm white (8 = clear sprite,
+// 0 = pure ambient). The lamp sprite itself uses a fully exempt
+// material instead.
+uniform float light_level : hint_range(0.0, 8.0) = 0.0;
 // Camera unprojection for lamp pools: world = cam_center +
 // (screen_px - view/2) / cam_zoom — same math AmbientLight used.
 uniform vec2 cam_center = vec2(0.0);
@@ -74,13 +80,21 @@ void fragment() {
 	}
 	vec4 color = tex * vtx_color;
 
-	// Room lighting: mood tint wins over sky grade (interiors are
-	// constant); sky grade follows the day/night cycle per pixel.
+	// Room lighting: the ambient multiplier is mood tint (interiors)
+	// or the day/night sky gradient at this pixel's screen-Y, then
+	// lerped toward warm white by this sprite's static light level.
+	vec3 ambient = vec3(1.0);
+	bool sky = false;
 	if (mood_active > 0.5) {
-		color.rgb *= mood_tint.rgb;
+		ambient = mood_tint.rgb;
 	} else if (sky_grade > 0.5) {
+		sky = true;
 		float sy = clamp(frag_screen_px.y / max(screen_height_px, 1.0), 0.0, 1.0);
-		color.rgb *= mix(grade_top.rgb, grade_bottom.rgb, sy);
+		ambient = mix(grade_top.rgb, grade_bottom.rgb, sy);
+	}
+	ambient = mix(ambient, vec3(1.0, 0.96, 0.85), clamp(light_level * 0.125, 0.0, 1.0));
+	color.rgb *= ambient;
+	if (sky) {
 		float gl = dot(color.rgb, vec3(0.299, 0.587, 0.114));
 		color.rgb = mix(vec3(gl), color.rgb, grade_vibrance);
 	}

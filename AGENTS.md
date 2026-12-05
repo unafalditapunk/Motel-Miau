@@ -918,7 +918,21 @@ bullets below.
   deemphasis (strength desat/dim/blur/alpha) LAST so dimmed rooms dim
   their lamps too. strength=0 is TRUE identity (sat_mix base is 1.0 —
   materials now persist at strength 0 for lighting, so any residual
-  desat would wash the world). RoomVisuals decides per room:
+  desat would wash the world). Lamp sprites are lighting-EXEMPT:
+  `_emissive_material(room)` gives them a second ShaderMaterial (same
+  deemphasis params + synced strength, but sky/mood/lamp uniforms
+  pinned off) applied via `_apply_lamp_emissive` — lamps look normal
+  at night/in weather. Block light LEVELS propagate per sprite:
+  `_apply_light_levels` gives every floor tile, carpet (multi-cell
+  carpets take their brightest covered cell), and block/furniture a
+  level ShaderMaterial — `_level_material(room, lvl)` shares the
+  room's light config plus `light_level`, which the shader lerps
+  ambient→warm-white by level/8. Level = 8 − Manhattan distance to
+  the nearest lamp cell (lamp cell and same-cell carpet/floor = 8,
+  4 orthogonal neighbors = 7, diagonals = 6 …); level 0 keeps the
+  room material. Re-applies on room_content_changed and cells_changed
+  (deferred so layer resyncs run first); strength + set_sky_grade
+  cover level mats too. RoomVisuals decides per room:
   `_room_light_type` (floor_managers group → active_floor spec),
   `_configure_room_mat` (sky/mood/lamps, re-runs on light_type sig
   change), `_on_room_content_changed` refreshes lamp uniforms,

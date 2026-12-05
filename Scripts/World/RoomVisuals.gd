@@ -26,10 +26,22 @@ const LAMP_DEFS := {
 	&"broken_candle_lamp": {"color": Color(1.0, 0.5, 0.22), "radius": 62.0, "energy": 0.38},
 }
 const MAX_LAMPS := 8
+const MAX_LIGHT_LEVEL := 8
 
 var _room_world: RoomWorld
 var _floor_manager: FloorManager
 var _room_materials: Dictionary = {}
+## room -> lighting-exempt material for lamp sprites: same shader and
+## synced deemphasis strength, but lighting uniforms stay at defaults
+## (identity) so lamps look normal at night/in weather.
+var _emissive_mats: Dictionary = {}
+## room -> {light level int -> ShaderMaterial}: sprites near a lamp
+## get the level material matching their cell's distance (8 = clear,
+## fading toward the room ambient). Level 0 keeps the room material.
+var _level_mats: Dictionary = {}
+## Rooms whose cells_changed signal already feeds light-level
+## re-application (tile/carpet resyncs must run first, hence deferred).
+var _level_listening: Dictionary = {}
 ## room -> last configured light_type; a change re-runs
 ## _configure_room_mat so slider edits re-tint instantly.
 var _room_light_sig: Dictionary = {}
@@ -65,6 +77,9 @@ func forget_room(room: Room) -> void:
 	_bulk_exit_rooms.erase(room)
 	_concealed_rooms.erase(room)
 	_room_materials.erase(room)
+	_emissive_mats.erase(room)
+	_level_mats.erase(room)
+	_level_listening.erase(room)
 	_room_light_sig.erase(room)
 	_room_home.erase(room)
 	_emphasis_from.erase(room)
@@ -144,10 +159,20 @@ func _set_room_strength(room: Room, strength: float) -> void:
 			room.clear_deemphasis()
 			_room_materials.erase(room)
 			_room_light_sig.erase(room)
+			# No material → light levels strip back to plain sprites.
+			_apply_light_levels(room)
+			_level_mats.erase(room)
 		return
 	var mat := _ensure_room_material(room)
 	_configure_room_mat(mat, room)
 	mat.set_shader_parameter(&"strength", strength)
+	var emat: ShaderMaterial = _emissive_mats.get(room)
+	if emat != null:
+		emat.set_shader_parameter(&"strength", strength)
+	var levels: Dictionary = _level_mats.get(room, {})
+	for lmat in levels.values():
+		if is_instance_valid(lmat):
+			lmat.set_shader_parameter(&"strength", strength)
 
 ## The room's FloorRoomSpec.LightType (0 outdoor when no spec/floor).
 func _room_light_type(room: Room) -> int:
@@ -173,6 +198,21 @@ func _configure_room_mat(mat: ShaderMaterial, room: Room) -> void:
 	if _room_light_sig.get(room, -1) == light_type:
 		return
 	_room_light_sig[room] = light_type
+	_push_light_config(mat, room)
+	# Level materials must mirror the room's light config — they are
+	# created lazily and re-configured here on every type change.
+	var levels: Dictionary = _level_mats.get(room, {})
+	for lmat in levels.values():
+		if is_instance_valid(lmat):
+			_push_light_config(lmat, room)
+	_apply_lamp_emissive(room)
+	_apply_light_levels(room)
+
+## Writes sky_grade/mood/lamp-pool uniforms for one material — shared
+## by the room material and every per-level material so they always
+## agree on the room's ambient.
+func _push_light_config(mat: ShaderMaterial, room: Room) -> void:
+	var light_type := _room_light_type(room)
 	mat.set_shader_parameter(&"sky_grade",
 		1.0 if light_type == FloorRoomSpec.LightType.OUTDOOR else 0.0)
 	var mood: Color = ROOM_MOOD.get(light_type, Color(1, 1, 1, 1))
@@ -242,7 +282,10 @@ func set_sky_grade(top: Color, bottom: Color, screen_height_px: float,
 	# always-bright building rooms (which carry no material at all).
 	var avg_luma := (top.get_luminance() + bottom.get_luminance()) * 0.5
 	var vibrance := clampf(1.0 + (1.0 - avg_luma) * 0.35, 1.0, 1.3)
-	for mat in _room_materials.values():
+	var mats: Array = _room_materials.values()
+	for levels in _level_mats.values():
+		mats.append_array(levels.values())
+	for mat in mats:
 		if is_instance_valid(mat):
 			mat.set_shader_parameter(&"grade_top", top)
 			mat.set_shader_parameter(&"grade_bottom", bottom)
@@ -250,6 +293,145 @@ func set_sky_grade(top: Color, bottom: Color, screen_height_px: float,
 			mat.set_shader_parameter(&"screen_height_px", screen_height_px)
 			mat.set_shader_parameter(&"cam_center", cam_center)
 			mat.set_shader_parameter(&"cam_zoom", cam_zoom)
+
+## Per-room material for lamp sprites: identical deemphasis shader,
+## but sky_grade/mood/lamp uniforms stay at defaults so the sprite is
+## never darkened by night, weather, or room mood. strength is synced
+## in _set_room_strength so lamps still dim with a deemphasized room.
+func _emissive_material(room: Room) -> ShaderMaterial:
+	var mat: ShaderMaterial = _emissive_mats.get(room)
+	if mat == null or not is_instance_valid(mat):
+		mat = ShaderMaterial.new()
+		mat.shader = NEIGHBOR_DEEMPHASIS_SHADER
+		_set_deemphasis_params(mat)
+		# Same strength seeding as level materials — see _level_material.
+		mat.set_shader_parameter(&"strength", _current_emphasis(room))
+		# Lighting stays OFF: no sky grade, no mood, no lamp emitters —
+		# the sprite renders at full brightness always.
+		mat.set_shader_parameter(&"sky_grade", 0.0)
+		mat.set_shader_parameter(&"mood_active", 0.0)
+		mat.set_shader_parameter(&"lamp_count", 0)
+		_emissive_mats[room] = mat
+	return mat
+
+## Points every lamp block's sprites at the room's emissive material.
+## Runs on light-configure (covers placements via room_content_changed)
+## and after set_deemphasis re-applies the room material.
+func _apply_lamp_emissive(room: Room) -> void:
+	if room.block_layer == null:
+		return
+	var emat := _emissive_material(room)
+	for block in room.block_layer.blocks:
+		if LAMP_DEFS.has(block.block_id):
+			var items: Array[CanvasItem] = []
+			room._gather_canvas_items(block, items)
+			for item in items:
+				item.material = emat
+
+# ------------------------------------------------------------------
+# Block light levels (Minecraft-style, per sprite)
+# ------------------------------------------------------------------
+
+## Lazily creates the ShaderMaterial for one light level in a room.
+## Same shader + deemphasis params + the room's light config, plus
+## light_level — the shader lerps ambient toward warm white by
+## level/8, so 7 is "almost clear" and 8 is fully lit.
+func _level_material(room: Room, level: int) -> ShaderMaterial:
+	var levels: Dictionary = _level_mats.get(room, {})
+	var mat: ShaderMaterial = levels.get(level)
+	if mat == null or not is_instance_valid(mat):
+		mat = ShaderMaterial.new()
+		mat.shader = NEIGHBOR_DEEMPHASIS_SHADER
+		_set_deemphasis_params(mat)
+		# Seed strength with the room's CURRENT emphasis — otherwise a
+		# material created mid-session (first lamp placement) sits at
+		# the shader default strength=1.0 (full deemphasis) until the
+		# next transition syncs it.
+		mat.set_shader_parameter(&"strength", _current_emphasis(room))
+		mat.set_shader_parameter(&"light_level", float(level))
+		_push_light_config(mat, room)
+		levels[level] = mat
+		_level_mats[room] = levels
+	return mat
+
+## Light level of a room-local cell: MAX_LIGHT_LEVEL minus the
+## Manhattan distance to the nearest lamp cell (lamp cell = 8, the
+## 4 orthogonal neighbors = 7, diagonals = 6, etc.).
+func _cell_light_level(coord: Vector2i, emitters: Array[Vector2i]) -> int:
+	var best := 0
+	for emitter in emitters:
+		var d := absi(coord.x - emitter.x) + absi(coord.y - emitter.y)
+		best = maxi(best, MAX_LIGHT_LEVEL - d)
+	return best
+
+## Recomputes every lit sprite's material: floor tiles and carpets
+## per cell, blocks/furniture per brightest occupied cell. Sprites at
+## level 0 (or in rooms with no material, e.g. buildings) get the
+## room's own deemphasis material — or null — so removing a lamp
+## restores the plain look.
+func _apply_light_levels(room: Room) -> void:
+	if room == null or not is_instance_valid(room):
+		return
+	if not _level_listening.has(room):
+		_level_listening[room] = true
+		room.cells_changed.connect(_on_room_cells_changed.bind(room))
+	var room_mat := room.deemphasis_material
+	var emitters: Array[Vector2i] = []
+	if room.block_layer != null:
+		for block in room.block_layer.blocks:
+			if LAMP_DEFS.has(block.block_id):
+				emitters.append_array(block.occupied_cells())
+	# No lamps and no level materials ever created → every sprite
+	# already carries the room material via deemphasis; nothing to do.
+	if emitters.is_empty() and not _level_mats.has(room):
+		return
+	var tile_layer := room.get_node_or_null(^"TileLayer") as TileLayer
+	var carpet_layer := room.get_node_or_null(^"CarpetLayer") as CarpetLayer
+	for coord in room.cells.keys():
+		var cell_coord := coord as Vector2i
+		var lvl := _cell_light_level(cell_coord, emitters)
+		var mat: Material = room_mat
+		if lvl > 0 and room_mat != null:
+			mat = _level_material(room, lvl)
+		if tile_layer != null:
+			tile_layer.apply_cell_material(cell_coord, mat)
+		var cell: RoomCell = room.cells[coord]
+		if carpet_layer != null and cell != null and cell.carpet != null \
+				and cell.carpet_anchor == cell_coord:
+			# Multi-cell carpets take the brightest level under them.
+			var footprint := cell.carpet.rotated_footprint(cell.carpet_rotation_degrees)
+			var carpet_lvl := 0
+			for fx in range(footprint.x):
+				for fy in range(footprint.y):
+					carpet_lvl = maxi(carpet_lvl,
+						_cell_light_level(cell_coord + Vector2i(fx, fy), emitters))
+			var carpet_mat: Material = room_mat
+			if carpet_lvl > 0 and room_mat != null:
+				carpet_mat = _level_material(room, carpet_lvl)
+			carpet_layer.apply_cell_material(cell_coord, carpet_mat)
+	if room.block_layer != null:
+		for block in room.block_layer.blocks:
+			if LAMP_DEFS.has(block.block_id):
+				continue
+			var lvl := 0
+			for occupied in block.occupied_cells():
+				lvl = maxi(lvl, _cell_light_level(occupied, emitters))
+			var block_mat: Material = room_mat
+			if lvl > 0 and room_mat != null:
+				block_mat = _level_material(room, lvl)
+			var items: Array[CanvasItem] = []
+			room._gather_canvas_items(block, items)
+			for item in items:
+				item.material = block_mat
+	if emitters.is_empty() and _level_mats.has(room):
+		_level_mats.erase(room)
+
+## Tile/carpet resyncs recreate sprites with the room material —
+## deferred so the layer's own deferred resync runs first, then we
+## re-apply the light levels on top.
+func _on_room_cells_changed(room: Room) -> void:
+	if is_instance_valid(room):
+		call_deferred(&"_apply_light_levels", room)
 
 func _ensure_room_material(room: Room) -> ShaderMaterial:
 	var mat: ShaderMaterial = _room_materials.get(room)
@@ -259,6 +441,8 @@ func _ensure_room_material(room: Room) -> ShaderMaterial:
 		_set_deemphasis_params(mat)
 		_room_materials[room] = mat
 		room.set_deemphasis(mat)
+		_apply_lamp_emissive(room)
+		_apply_light_levels(room)
 	return mat
 
 func _update_deemphasis_material() -> void:
