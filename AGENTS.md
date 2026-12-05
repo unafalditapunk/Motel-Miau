@@ -943,7 +943,7 @@ bullets below.
   toward sky (sunlight through windows); sky rooms run SUN-AS-LIGHT:
   `sun_level` (pushed per-frame, 0-12 day ramp) sets
   `lit = mix(warmwhite, sky_amb, sun_f)` and
-  `shade = mix(sky_amb, sky_amb*vec3(0.5,0.55,0.7), sun_f)`, then
+  `shade = mix(sky_amb, sky_amb*vec3(0.26,0.3,0.42), sun_f)`, then
   `ambient = mix(shade, lit, light_level/12)` — level 12 = full sky
   grade, lower levels sink toward cloud shade, and sun_level=0
   collapses to the old lamp lerp so night is identical. Mood rooms
@@ -975,16 +975,42 @@ bullets below.
   world-space, light PROPAGATES BETWEEN ROOMS through open edges —
   a doorway-adjacent lamp lights the neighbor room's cells; cells
   with no owning room or outside every room's bounds stop the flood.
+  The BFS uses a BUCKET QUEUE (13 level buckets, strictly decreasing
+  level order — levels are ints 1-12 and every step costs >=1), NOT
+  a priority scan: O(cells) instead of O(frontier²). Floor rebuilds
+  batch through `suspend_light_updates()`/`resume_light_updates()`
+  (re-entrant counter): FloorManager.materialize_floor wraps its
+  whole body, load_floor wraps save hydration (load_all_rooms +
+  auto-connect), materialize_runtime_floor wraps load_room_states,
+  and WorldSnapshot.apply wraps materialize + room-state application.
+  While `_bulk_suspend > 0`: `_apply_light_levels`,
+  `_ensure_world_light_field`, `_on_room_content_changed`'s
+  reconfigure loop, `_update_cloud_field`, and
+  `refresh_connection_markers` all no-op/defer; the last resume sets
+  `_light_field_dirty` and queues ONE deferred `_flush_bulk_refresh`
+  (recompute field once + `_configure_room_mat` per material'd room)
+  plus one marker rebuild — turning the per-room signal storm into a
+  single pass. Normal edits keep fully synchronous semantics.
   After the BFS, a SUN+CLOUD overlay runs when `_sun_level > 0`:
   every OUTDOOR room cell (`_sun_cells`) gets
   `max(lamp_level, min(sun_level, cloud_cap))` — lamps punch through
-  clouds, interiors never see the sun. `_cloud_caps`
-  {world cell → cap} rebuilds on a 0.4s `_process` tick via
+  clouds, interiors never see the sun. The sun set is NOT the whole
+  world: `_refresh_sun_set()` (called every cloud tick and inside
+  `_compute_world_light_field`) rebuilds `_sun_rooms`/`_sun_cells`
+  only from outdoor rooms where `is_room_revealed(room)` is true —
+  the player's room and surroundings — so off-screen rooms cost
+  zero noise work and zero sprite re-applies; world-cell lists are
+  cached per room in `_sun_cell_cache` (invalidated on
+  cells_changed/forget_room). `_cloud_caps`
+  {world cell → cap} rebuilds on a 1.0s `_process` tick via
   `_cloud_cap_at`: two deterministic value-noise layers (big ~7-cell
-  blobs capping toward 8 with a natural 9-11 ring, small ~2-cell
-  dots capping toward 10), coverage-scaled so morning brings sparse
+  blobs capping toward 5 with a natural ring, small ~2-cell
+  dots capping toward 8), coverage-scaled so morning brings sparse
   light shadows deepening by midday; `/clouds [on|off]` toggles
-  `clouds_enabled` and `refresh_clouds()` forces a tick.
+  `clouds_enabled` and `refresh_clouds()` forces a tick. Caps are
+  only rebuilt for the active (revealed) set — a changed membership
+  (`set_changed`) also forces `_light_field_dirty` + re-apply even
+  when the cap values themselves didn't move.
   Recomputed lazily on `_apply_light_levels`/`material_for_cell`
   whenever `_light_field_dirty` (set by `_on_room_content_changed`,
   `forget_room`, building-room switch). Level 0 keeps the room

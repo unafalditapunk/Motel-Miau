@@ -83,7 +83,7 @@ func _carpet_center(anchor: Vector2i, footprint: Vector2i) -> Vector2:
 ## levels); missing anchors/sprites are ignored.
 func apply_cell_material(coordinates: Vector2i, new_material: Material) -> void:
 	var sprite: Sprite2D = _carpets.get(coordinates)
-	if sprite != null and is_instance_valid(sprite):
+	if sprite != null and is_instance_valid(sprite) and sprite.material != new_material:
 		sprite.material = new_material
 
 func refresh_depths() -> void:

@@ -23,13 +23,13 @@ static func texture(sprite: String) -> Texture2D:
 	return tex
 
 static func tex_rect(sprite: String) -> TextureRect:
-	var rect := TextureRect.new()
-	rect.texture = texture(sprite)
-	rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	rect.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	return rect
+	var glyph := TextureRect.new()
+	glyph.texture = texture(sprite)
+	glyph.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	glyph.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	glyph.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	glyph.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return glyph
 
 ## One glyph = dark shadow copy +2px down-right behind the tinted
 ## sprite, so the digits stay readable over busy floors.

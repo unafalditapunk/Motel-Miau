@@ -169,7 +169,7 @@ func _make_slot(ability_id: StringName) -> Button:
 func _skill_icon_texture(ability_id: StringName) -> Texture2D:
 	if _skill_icon_cache.has(ability_id):
 		return _skill_icon_cache[ability_id]
-	var tex: Texture2D = null
+	var icon: Texture2D = null
 	var path := SKILL_ICON_DIR + String(ability_id) + ".png"
 	if ResourceLoader.exists(path):
 		var src := load(path) as Texture2D
@@ -177,11 +177,11 @@ func _skill_icon_texture(ability_id: StringName) -> Texture2D:
 		# be read (the pre-extraction code only accepted a re-cropped
 		# ImageTexture, never the raw source).
 		if src != null and src.get_image() != null:
-			tex = TextureCropUtil.opaque_texture(src)
-	if tex == null:
-		tex = PixelUi.placeholder_icon(ability_id)
-	_skill_icon_cache[ability_id] = tex
-	return tex
+			icon = TextureCropUtil.opaque_texture(src)
+	if icon == null:
+		icon = PixelUi.placeholder_icon(ability_id)
+	_skill_icon_cache[ability_id] = icon
+	return icon
 
 ## Slot chrome sits ON the toolbar strip, so fills stay transparent —
 ## hover lifts with a faint white wash, unusable dims the cell.

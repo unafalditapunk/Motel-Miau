@@ -129,7 +129,13 @@ static func apply(floor_manager: FloorManager, room_world: RoomWorld,
 	# survives materialize_floor's room teardown.
 	if player != null:
 		player.room = null
+	# Snapshot application replaces every room's contents in one pass —
+	# same per-room signal storm as floor hydration, so batch the
+	# visual rebuild (materialize_floor suspends internally too; the
+	# counter makes the nesting safe).
+	room_world.visuals.suspend_light_updates()
 	if not floor_manager.materialize_floor(floor_def, room_world):
+		room_world.visuals.resume_light_updates()
 		return false
 	floor_manager.active_floor = floor_def
 	# Catalog reconcile, part 2: floors the server no longer knows
@@ -160,6 +166,7 @@ static func apply(floor_manager: FloorManager, room_world: RoomWorld,
 			applied += 1
 		else:
 			push_warning("WorldSnapshot.apply: room %s state failed compatibility; left empty." % room_id)
+	room_world.visuals.resume_light_updates()
 	floor_manager._ensure_player_placement(room_world, floor_def)
 	floor_manager.floor_switched.emit(floor_def)
 	print("WorldSnapshot.apply: floor '%s' reconstructed (%d room state(s) applied)." % [

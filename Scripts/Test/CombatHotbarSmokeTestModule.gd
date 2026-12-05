@@ -197,9 +197,10 @@ func _test_encounter_and_slots() -> void:
 	# living combatants (player first — it opens the fight) have rows.
 	_expect(ui._banner.visible and ui._banner.text != "",
 		"turn banner should be showing, got '%s'" % ui._banner.text)
-	_expect(ui._roster.visible and ui._roster_rows.size() == 2,
-		"roster should list 2 combatants, got %d" % ui._roster_rows.size())
-	_expect(ui._roster_rows[0]["c"].id == CombatManager.PLAYER_ID,
+	var roster_rows: Array = ui.roster.rows if ui.roster != null else []
+	_expect(ui._roster.visible and roster_rows.size() == 2,
+		"roster should list 2 combatants, got %d" % roster_rows.size())
+	_expect(roster_rows[0]["c"].id == CombatManager.PLAYER_ID,
 		"roster should lead with the player")
 	# Level 3 progression equips three abilities in unlock order.
 	_expect(ui._slot_ids == [&"frenzy", &"putrid_phlegm", &"drowsiness"],

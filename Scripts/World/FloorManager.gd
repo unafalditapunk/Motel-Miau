@@ -460,6 +460,13 @@ func materialize_floor(floor_def: Floor, target_world: RoomWorld = null) -> bool
 	if floor_def == null or world == null:
 		push_error("FloorManager.materialize_floor requires a Floor and a RoomWorld.")
 		return false
+	# Suspend per-room visual work for the whole rebuild: room
+	# registration fires cells_changed/content_changed per room, which
+	# without batching would re-run the world light-field BFS and
+	# re-apply every material'd room once per room — O(rooms²) sprite
+	# work that made floor switches stall. resume queues one coalesced
+	# flush at frame end.
+	world.visuals.suspend_light_updates()
 	_clear_world_rooms(world)
 	for spec in floor_def.rooms:
 		if spec == null:
@@ -476,6 +483,7 @@ func materialize_floor(floor_def: Floor, target_world: RoomWorld = null) -> bool
 		world.reset_room_state(room)
 	if world.has_room(floor_def.entry_room_id):
 		world.set_primary_room(floor_def.entry_room_id)
+	world.visuals.resume_light_updates()
 	return true
 
 ## Convenience wrapper: materializes the floor into the bound
@@ -567,7 +575,9 @@ func materialize_runtime_floor(floor_id: StringName, world: RoomWorld) -> bool:
 		return false
 	_hook_world(world, floor_id)
 	_persist_paused = true
+	world.visuals.suspend_light_updates()
 	world.load_room_states()
+	world.visuals.resume_light_updates()
 	_persist_paused = false
 	# load_room_states replaces the graph with the saved one; re-run
 	# auto-connect afterwards, same as load_floor.
@@ -774,6 +784,10 @@ func load_floor(floor_id: StringName, target_world: RoomWorld = null) -> bool:
 		return false
 	_hook_world(world, floor_id)
 	if status == "ok":
+		# Save hydration places every room's saved blocks — the same
+		# per-room content_changed storm materialize_floor just
+		# batched, so keep visuals suspended until it finishes.
+		world.visuals.suspend_light_updates()
 		world.load_all_rooms()
 		# load_connections replaces the whole graph with the saved one —
 		# including empty/stale files — so re-run auto-connect afterwards
@@ -781,6 +795,7 @@ func load_floor(floor_id: StringName, target_world: RoomWorld = null) -> bool:
 		# as the legacy boot order did.
 		if floor_def.auto_connect_adjacent:
 			world.auto_connect_adjacent_rooms()
+		world.visuals.resume_light_updates()
 	_persist_paused = false
 	_ensure_player_placement(world, floor_def)
 	# A successful load replaced in-memory state with disk state —

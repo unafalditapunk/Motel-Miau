@@ -48,8 +48,8 @@ func seed_turn(actor_id: StringName, round_number: int) -> void:
 ## Shows one transient banner line; a new message kills the old
 ## fade and restarts the hold. Self-hides after BANNER_HOLD +
 ## BANNER_FADE seconds.
-func show_message(text: String) -> void:
-	self.text = text
+func show_message(message: String) -> void:
+	self.text = message
 	visible = true
 	modulate.a = 1.0
 	if _tween != null and _tween.is_valid():

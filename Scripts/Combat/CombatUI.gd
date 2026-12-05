@@ -56,6 +56,8 @@ var _result: Label
 ## Transient top-center turn banner (bare floating Label plus its
 ## fade tween). Tests read `_banner`, so that name forwards to it.
 var banner: CombatTurnBanner
+## Test-compat forwarder — read by smoke tests via ui._banner.
+@warning_ignore("unused_private_class_variable")
 var _banner: Label:
 	get:
 		return banner
@@ -65,9 +67,6 @@ var roster: TurnRoster
 var _roster: VBoxContainer:
 	get:
 		return roster
-var _roster_rows: Array:
-	get:
-		return roster.rows if roster != null else []
 var _prompt: AnimatedSprite2D
 var _result_left := 0.0
 ## Battle toolbar widget (bottom-center, standalone). Tests read the
@@ -76,9 +75,12 @@ var toolbar: AbilityToolbar
 var _toolbar: Control:
 	get:
 		return toolbar
+## Test-compat forwarders — read by smoke tests via ui._slot_*.
+@warning_ignore("unused_private_class_variable")
 var _slot_ids: Array:
 	get:
 		return toolbar.slot_ids if toolbar != null else []
+@warning_ignore("unused_private_class_variable")
 var _slot_buttons: Array:
 	get:
 		return toolbar.slot_buttons if toolbar != null else []
@@ -88,12 +90,16 @@ var orb: HealthOrb
 var _orb: Control:
 	get:
 		return orb
+## Test-compat forwarders — read by smoke tests via ui._orb_*.
+@warning_ignore("unused_private_class_variable")
 var _orb_tex: TextureRect:
 	get:
 		return orb.tex if orb != null else null
+@warning_ignore("unused_private_class_variable")
 var _orb_hp: Label:
 	get:
 		return orb.hp_label if orb != null else null
+@warning_ignore("unused_private_class_variable")
 var _orb_textures: Array:
 	get:
 		return orb.textures if orb != null else []
@@ -103,15 +109,20 @@ var hourglass: Hourglass
 var _hg: Control:
 	get:
 		return hourglass
+## Test-compat forwarders — read by smoke tests via ui._hg_*.
+@warning_ignore("unused_private_class_variable")
 var _hg_tex: TextureRect:
 	get:
 		return hourglass.tex if hourglass != null else null
+@warning_ignore("unused_private_class_variable")
 var _hg_time: Label:
 	get:
 		return hourglass.time_label if hourglass != null else null
+@warning_ignore("unused_private_class_variable")
 var _hg_textures: Array:
 	get:
 		return hourglass.textures if hourglass != null else []
+@warning_ignore("unused_private_class_variable")
 var _hg_reset_textures: Array:
 	get:
 		return hourglass.reset_textures if hourglass != null else []

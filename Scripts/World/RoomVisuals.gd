@@ -46,6 +46,24 @@ var _sun_cells: Array[Vector2i] = []
 ## on a slow tick while the sun is up so shadows drift.
 var _cloud_caps: Dictionary = {}
 var _cloud_acc := 0.0
+## Rooms containing outdoor cells the player can currently see —
+## cloud ticks only compute/re-apply these; interiors and hidden
+## rooms can't see sun or clouds so touching their sprites is
+## wasted work. Refreshed every cloud tick + field recompute.
+var _sun_rooms: Dictionary = {}
+## room -> Array[Vector2i] of its world cells, cached so the 1s
+## cloud tick doesn't re-iterate every room's cell dict. Invalidated
+## on cells_changed/forget_room.
+var _sun_cell_cache: Dictionary = {}
+## Bulk-update suspend counter: FloorManager wraps whole-floor
+## rebuilds (materialize + save hydration) so the per-room signal
+## storm doesn't trigger an O(rooms²) reconfigure pass and one world
+## BFS per room. While suspended, light-level application, the field
+## recompute, cloud ticks, and marker rebuilds all defer; resume
+## marks the field dirty and flushes everything once, coalesced.
+var _bulk_suspend := 0
+var _bulk_refresh_queued := false
+var _markers_suspended := false
 ## room -> lighting-exempt material for lamp sprites: same shader and
 ## synced deemphasis strength, but lighting uniforms stay at defaults
 ## (identity) so lamps look normal at night/in weather.
@@ -105,6 +123,8 @@ func forget_room(room: Room) -> void:
 	_room_materials.erase(room)
 	_emissive_mats.erase(room)
 	_level_mats.erase(room)
+	_sun_cell_cache.erase(room)
+	_sun_rooms.erase(room)
 	_disconnect_room_cells(room)
 	_light_field_dirty = true
 	_room_light_sig.erase(room)
@@ -260,6 +280,8 @@ func _on_room_content_changed() -> void:
 	# which cells are solid — both feed the shared light field, so it
 	# must be recomputed before any room re-applies its levels.
 	_light_field_dirty = true
+	if _bulk_suspend > 0:
+		return
 	for room in _room_materials.keys():
 		if is_instance_valid(room) and is_instance_valid(_room_materials[room]):
 			_room_light_sig.erase(room)
@@ -372,57 +394,64 @@ func _compute_world_light_field() -> Dictionary:
 	# world_cell -> {"room": Room, "local": Vector2i}
 	var info := {}
 	var seeds: Array = []
-	_sun_cells.clear()
 	for room in _room_world.registry.get_rooms():
 		if room == null or room.grid == null:
 			continue
-		var is_outdoor := _room_light_type(room) == FloorRoomSpec.LightType.OUTDOOR
 		for coord in room.cells.keys():
 			var local := coord as Vector2i
-			var wc := room.cell_origin + local
-			info[wc] = {"room": room, "local": local}
-			if is_outdoor:
-				_sun_cells.append(wc)
+			info[room.cell_origin + local] = {"room": room, "local": local}
 		if room.block_layer == null:
 			continue
 		for block in room.block_layer.blocks:
 			var def: Dictionary = LAMP_DEFS.get(block.block_id, {})
 			if def.is_empty():
 				continue
-			var lvl := clampi(int(round(float(def["energy"]) * MAX_LIGHT_LEVEL)),
+			var lamp_level := clampi(int(round(float(def["energy"]) * MAX_LIGHT_LEVEL)),
 				1, MAX_LIGHT_LEVEL)
 			for cell in block.occupied_cells():
-				seeds.append([room.cell_origin + cell, lvl])
+				seeds.append([room.cell_origin + cell, lamp_level])
 	var levels := {}
-	var queue: Array[Vector2i] = []
+	# Bucket queue: levels are ints in [1, MAX_LIGHT_LEVEL] and every
+	# propagation step costs >= 1, so cells can be processed in
+	# strictly decreasing level order — bucket[ lvl ] holds the cells
+	# waiting at that level. This replaces the old O(frontier) max
+	# scan per pop, which was O(n²) on floor-sized worlds.
+	var buckets: Array = []
+	buckets.resize(MAX_LIGHT_LEVEL + 1)
+	for i in buckets.size():
+		buckets[i] = []
 	for emit in seeds:
 		var cell: Vector2i = emit[0]
-		var lvl: int = emit[1]
-		if lvl > int(levels.get(cell, 0)):
-			levels[cell] = lvl
-			queue.append(cell)
-	# Dijkstra-lite: the world is small and edits rare, so rescanning
-	# the frontier for the max-level cell each step is cheap.
-	while not queue.is_empty():
-		var best_i := 0
-		for i in range(1, queue.size()):
-			if int(levels[queue[i]]) > int(levels[queue[best_i]]):
-				best_i = i
-		var cur: Vector2i = queue[best_i]
-		queue.remove_at(best_i)
-		var cur_lvl := int(levels[cur])
+		var seed_level: int = emit[1]
+		if seed_level > int(levels.get(cell, 0)):
+			levels[cell] = seed_level
+			buckets[seed_level].append(cell)
+	var lvl := MAX_LIGHT_LEVEL
+	while lvl > 0:
+		var bucket: Array = buckets[lvl]
+		if bucket.is_empty():
+			lvl -= 1
+			continue
+		var cur: Vector2i = bucket.pop_back()
+		# Stale entry: the cell was improved to a higher level after
+		# this one was queued (its newer entry sits in a higher bucket
+		# and was already processed).
+		if int(levels.get(cur, 0)) != lvl:
+			continue
 		for dir in LIGHT_DIRS:
 			var next := cur + dir
 			if not info.has(next):
 				continue
-			var nl := cur_lvl - _world_step_cost(info, cur, next)
+			var nl := lvl - _world_step_cost(info, cur, next)
 			if nl <= 0 or nl <= int(levels.get(next, 0)):
 				continue
 			levels[next] = nl
-			queue.append(next)
-	# Sun + cloud overlay (day only): every OUTDOOR cell gets the sun's
-	# level capped by its cloud shadow; lamp light still wins via max —
-	# a lamp under a cloud keeps its pool. Interiors never see the sun.
+			buckets[nl].append(next)
+	# Sun + cloud overlay (day only): every VISIBLE outdoor cell gets
+	# the sun's level capped by its cloud shadow; lamp light still
+	# wins via max — a lamp under a cloud keeps its pool. Interiors
+	# and rooms the player can't see never get sun levels.
+	_refresh_sun_set()
 	if _sun_level > 0:
 		for wc in _sun_cells:
 			var cap := int(_cloud_caps.get(wc, MAX_LIGHT_LEVEL))
@@ -446,58 +475,142 @@ func refresh_clouds() -> void:
 
 func _process(delta: float) -> void:
 	_cloud_acc += delta
-	if _cloud_acc < 0.4:
+	if _cloud_acc < 1.0:
 		return
 	_cloud_acc = 0.0
 	_update_cloud_field()
 
 func _update_cloud_field() -> void:
+	if _bulk_suspend > 0:
+		return
 	var want := _sun_level > 0 and _cloud_cover > 0.02 and clouds_enabled
 	if not want:
-		if not _cloud_caps.is_empty():
+		if not _cloud_caps.is_empty() or not _sun_rooms.is_empty():
 			_cloud_caps.clear()
+			_sun_rooms.clear()
+			_sun_cells.clear()
 			_light_field_dirty = true
 			_reapply_all_light_levels()
 		return
+	# The visible outdoor set changes as the player moves — refresh it
+	# every tick so off-screen rooms cost zero noise/reapply work.
+	var set_changed := _refresh_sun_set()
 	var caps := {}
 	var t := Time.get_ticks_msec() / 1000.0
 	for wc in _sun_cells:
 		var cap := _cloud_cap_at(wc, t)
 		if cap < MAX_LIGHT_LEVEL:
 			caps[wc] = cap
-	if caps != _cloud_caps:
+	if caps != _cloud_caps or set_changed:
 		_cloud_caps = caps
 		_light_field_dirty = true
 		_reapply_all_light_levels()
 
-## Re-push light levels onto every room that carries materials —
-## cloud drift changes cell levels continuously, so sprites must
-## re-resolve their level materials on each pattern update.
+## Rebuilds _sun_rooms/_sun_cells from currently-revealed outdoor
+## rooms. Returns true when membership changed so callers can force
+## a sprite refresh even if the cap pattern itself didn't move.
+func _refresh_sun_set() -> bool:
+	var rooms := {}
+	var cells: Array[Vector2i] = []
+	if _room_world != null and is_instance_valid(_room_world):
+		for room in _room_world.registry.get_rooms():
+			if room == null:
+				continue
+			if _room_light_type(room) != FloorRoomSpec.LightType.OUTDOOR:
+				continue
+			if not is_room_revealed(room):
+				continue
+			rooms[room] = true
+			cells.append_array(_room_world_cells(room))
+	var changed := rooms != _sun_rooms
+	_sun_rooms = rooms
+	_sun_cells = cells
+	return changed
+
+## Cached world-cell list for one room — room.cells is a dict that
+## doesn't change often, so iterating it once per room beats doing
+## it every cloud tick.
+func _room_world_cells(room: Room) -> Array[Vector2i]:
+	var cells: Array[Vector2i] = []
+	var cached: Variant = _sun_cell_cache.get(room)
+	if cached is Array and not (cached as Array).is_empty():
+		return cached
+	for coord in room.cells.keys():
+		cells.append(room.cell_origin + coord as Vector2i)
+	_sun_cell_cache[room] = cells
+	return cells
+
+## Re-push light levels — cloud drift only affects VISIBLE outdoor
+## rooms, so interiors and off-screen rooms keep their sprites
+## untouched between ticks.
 func _reapply_all_light_levels() -> void:
-	for room in _room_materials.keys():
+	for room in _sun_rooms.keys():
 		if is_instance_valid(room):
 			_apply_light_levels(room)
 
+# ------------------------------------------------------------------
+# Bulk-update suspend (floor rebuilds)
+# ------------------------------------------------------------------
+
+## Marks the start of a bulk world rebuild (floor materialize +
+## save hydration). Re-entrant: nested suspends count down.
+func suspend_light_updates() -> void:
+	_bulk_suspend += 1
+
+## Marks the end of a bulk rebuild. The last resume queues ONE
+## deferred flush: recompute the world light field once, then
+## re-configure + re-apply levels for every material'd room — the
+## same work _on_room_content_changed would have done per signal,
+## coalesced across the whole rebuild.
+func resume_light_updates() -> void:
+	if _bulk_suspend <= 0:
+		return
+	_bulk_suspend -= 1
+	if _bulk_suspend > 0:
+		return
+	_light_field_dirty = true
+	_queue_bulk_refresh()
+	if _markers_suspended:
+		_markers_suspended = false
+		refresh_connection_markers()
+
+func _queue_bulk_refresh() -> void:
+	if _bulk_refresh_queued:
+		return
+	_bulk_refresh_queued = true
+	call_deferred(&"_flush_bulk_refresh")
+
+func _flush_bulk_refresh() -> void:
+	_bulk_refresh_queued = false
+	if _bulk_suspend > 0:
+		return
+	if _light_field_dirty:
+		_compute_world_light_field()
+	for room in _room_materials.keys():
+		if is_instance_valid(room) and is_instance_valid(_room_materials[room]):
+			_room_light_sig.erase(room)
+			_configure_room_mat(_room_materials[room], room)
+
 ## Cloud shadow level for one world cell: 12 = open sky, lower =
-## shaded. Two noise layers — big sparse blobs drop cells toward 6
+## shaded. Two noise layers — big sparse blobs drop cells toward 5
 ## (deep shade with a natural ring from the smooth mask), many tiny
-## dots drop toward 9 (lighter shade). Coverage scales the
+## dots drop toward 8 (lighter shade). Coverage scales the
 ## noise threshold so morning brings sparse light shadows that
 ## deepen to full pattern by midday.
 func _cloud_cap_at(wc: Vector2i, t: float) -> int:
 	var cover := _cloud_cover
 	var lo := 1.0 - cover
-	# Medium clouds: ~7-cell blobs drifting very slowly, deep shade.
-	var p1 := Vector2(wc) * 0.15 + Vector2(t * 0.5, t * 0.2)
+	# Medium clouds: ~7-cell blobs, barely drifting.
+	var p1 := Vector2(wc) * 0.15 + Vector2(t * 0.18, t * 0.07)
 	var m1 := smoothstep(0.52 + lo * 0.25, 0.68 + lo * 0.25, _vnoise(p1))
 	var cap := MAX_LIGHT_LEVEL
 	if m1 > 0.001:
-		cap = int(round(lerpf(float(MAX_LIGHT_LEVEL), 6.0, m1)))
+		cap = int(round(lerpf(float(MAX_LIGHT_LEVEL), 5.0, m1)))
 	# Small clouds: ~2-cell dots, denser, also slow — lighter shade.
-	var p2 := Vector2(wc) * 0.55 + Vector2(t * 0.8 + 40.0, t * 0.33)
+	var p2 := Vector2(wc) * 0.55 + Vector2(t * 0.33 + 40.0, t * 0.13)
 	var m2 := smoothstep(0.5 + lo * 0.25, 0.64 + lo * 0.25, _vnoise(p2))
 	if m2 > 0.001:
-		cap = mini(cap, int(round(lerpf(float(MAX_LIGHT_LEVEL), 9.0, m2))))
+		cap = mini(cap, int(round(lerpf(float(MAX_LIGHT_LEVEL), 8.0, m2))))
 	return cap
 
 ## 2D value noise, deterministic per position — clouds are a pure
@@ -512,11 +625,15 @@ func _vnoise(p: Vector2) -> float:
 	var d := _hash2(i.x + 1, i.y + 1)
 	return lerpf(lerpf(a, b, u.x), lerpf(c, d, u.x), u.y)
 
+## Integer lattice hash — called ~8× per cell per tick, so it must
+## stay cheap; sin-based hashes showed up in profiling.
 func _hash2(x: int, y: int) -> float:
-	return fposmod(sin(float(x) * 12.9898 + float(y) * 78.233) * 43758.5453, 1.0)
+	var h := (x * 374761393 + y * 668265263) & 0x7fffffff
+	h = (h ^ (h >> 13)) * 1274126177
+	return float((h ^ (h >> 16)) & 0x7fffffff) / 2147483647.0
 
 func _ensure_world_light_field() -> void:
-	if _light_field_dirty:
+	if _light_field_dirty and _bulk_suspend == 0:
 		_compute_world_light_field()
 
 ## Propagation cost between two world cells: 1 normally, +1 when the
@@ -584,7 +701,7 @@ func _disconnect_room_cells(room: Room) -> void:
 ## room's own deemphasis material — or null — so removing a lamp
 ## restores the plain look.
 func _apply_light_levels(room: Room) -> void:
-	if room == null or not is_instance_valid(room):
+	if room == null or not is_instance_valid(room) or _bulk_suspend > 0:
 		return
 	_listen_room_cells(room)
 	var room_mat := room.deemphasis_material
@@ -637,7 +754,8 @@ func _apply_light_levels(room: Room) -> void:
 			var items: Array[CanvasItem] = []
 			room._gather_canvas_items(block, items)
 			for item in items:
-				item.material = block_mat
+				if item.material != block_mat:
+					item.material = block_mat
 	if field.is_empty():
 		_level_mats.erase(room)
 
@@ -662,6 +780,7 @@ func material_for_cell(room: Room, cell: Vector2i) -> Material:
 ## deferred so the layer's own deferred resync runs first, then we
 ## re-apply the light levels on top.
 func _on_room_cells_changed(room: Room) -> void:
+	_sun_cell_cache.erase(room)
 	if is_instance_valid(room):
 		call_deferred(&"_apply_light_levels", room)
 
@@ -832,6 +951,9 @@ func slide_all_home() -> void:
 ## (or the RoomWorld's per-type texture) provides a texture, so worlds
 ## without marker art are unaffected.
 func refresh_connection_markers() -> void:
+	if _bulk_suspend > 0:
+		_markers_suspended = true
+		return
 	for room in _room_world.registry.get_rooms():
 		_rebuild_room_markers(room)
 

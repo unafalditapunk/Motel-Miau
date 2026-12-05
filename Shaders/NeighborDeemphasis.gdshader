@@ -110,7 +110,7 @@ void fragment() {
 		// to the old lamp lerp.
 		float sun_f = clamp(sun_level / 12.0, 0.0, 1.0);
 		vec3 lit = mix(vec3(1.0, 0.96, 0.85), sky_amb, sun_f);
-		vec3 shade = mix(sky_amb, sky_amb * vec3(0.32, 0.37, 0.5), sun_f);
+		vec3 shade = mix(sky_amb, sky_amb * vec3(0.26, 0.3, 0.42), sun_f);
 		ambient = mix(shade, lit, clamp(light_level / 12.0, 0.0, 1.0));
 	} else {
 		ambient = mix(vec3(1.0), vec3(1.0, 0.96, 0.85), clamp(light_level / 12.0, 0.0, 1.0));
