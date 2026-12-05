@@ -19,6 +19,17 @@ $env:JOBS = "4"                 # or JOBS=4 ./run_tests.sh — default: CPU coun
 .\run_tests.ps1 -Jobs 1         # sequential fallback
 ```
 
+Both runners also FAIL a test that logs an engine `ERROR:` /
+`SCRIPT ERROR:` / `Parse Error:` line even when its SMOKE marker says
+OK — Godot's exit code does not reflect runtime error logging, so this
+gate is what makes a green suite trustworthy. A narrow allowlist in each
+runner (`$AllowedErrorPatterns` in `run_tests.ps1`, `ALLOWED_ERROR_RES`
+in `run_tests.sh`, kept in sync) covers the validation/refusal messages
+tests deliberately provoke (corrupt saves, rejected ops, headless RPC,
+and bare fixtures' clamped `z_index`). Defect classes — duplicate signal
+connects, freed-instance access, type/parse errors — are intentionally
+NOT allowlisted, so they fail the run. Add narrow patterns only.
+
 Or a single test:
 
 ```

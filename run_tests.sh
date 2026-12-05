@@ -5,7 +5,8 @@
 # independent processes with per-test scratch save dirs, so they run
 # in parallel (JOBS env, default: CPU count capped at 8; JOBS=1 for
 # sequential). Reporting stays in the deterministic TESTS order and
-# the script exits nonzero if any test fails or is skipped.
+# the script exits nonzero if any test fails, is skipped, or logs an
+# engine error outside the deliberate-failure allowlist.
 #
 # Usage:
 #   ./run_tests.sh
@@ -53,6 +54,55 @@ TESTS=(
     InventoryPanelSmokeTest
     CurrencyPanelSmokeTest
     MipmapsSmokeTest
+)
+
+# --- Engine-error gate --------------------------------------------------
+# A test is only OK when (a) it exits 0, (b) its SMOKE marker is OK, and
+# (c) its output has no engine/script error line outside the deliberate-
+# failure allowlist below. Godot's exit code does NOT reflect runtime
+# ERROR: logging, so a test can print OK while silently hitting a
+# duplicate-signal connection, a freed-instance access, etc.
+ERROR_RE='^(SCRIPT ERROR|ERROR|Parse Error|USER ERROR):'
+# Deliberate failure-path coverage: validation/refusal messages tests
+# provoke on purpose. Defect classes (duplicate signal connects, freed-
+# instance access, type errors, parse errors) are intentionally ABSENT
+# so they still fail the run. Add narrow patterns only.
+ALLOWED_ERROR_RES=(
+    'outside room'
+    'overlaps room'
+    'references missing destination room'
+    'needs at least one cell on each side'
+    'links a room to itself'
+    'already has connection'
+    'missing or invalid'
+    'missing block_placements array'
+    'missing furniture_placements array'
+    'is not valid JSON'
+    'could not create save dir'
+    'failed to save room'
+    'failed to save floor'
+    'has no floor_id'
+    'already has floor'
+    'cannot be used as a save directory'
+    'delete_floor:'
+    'load_floor:'
+    'add_room:'
+    'remove_spawn_point:'
+    'place_portal:'
+    'update_portal_destination:'
+    'Could not create directory:'
+    'Parse JSON failed'
+    'on yourself is not allowed'
+    'unknown peer ID'
+    'non-positive max_hp'
+    'duplicate or empty combatant id'
+    'cannot add combatants after start'
+    'already occupied'
+    'is not standable'
+    'has invalid HP'
+    'has no team'
+    'need at least 2'
+    'Z index to an invalid value'
 )
 
 if [ -n "$FILTER" ]; then
@@ -114,19 +164,38 @@ for test in "${TESTS[@]}"; do
         continue
     fi
     marker=$(printf '%s\n' "$output" | grep -oE '[A-Z_]+_SMOKE: (OK|FAILED[^[:space:]]*)' | head -1)
-    case "$marker" in
-        *": OK")
-            if [ "$code" -eq 0 ]; then
-                printf '%-32s OK\n' "$test"
-                continue
-            fi
-            ;;
-    esac
+    # Collect engine/script errors that aren't deliberate failure-path
+    # coverage.
+    unexpected=0
+    if printf '%s\n' "$output" | grep -qE "$ERROR_RE"; then
+        error_lines=$(printf '%s\n' "$output" | grep -E "$ERROR_RE")
+        if [ ${#ALLOWED_ERROR_RES[@]} -gt 0 ]; then
+            for pat in "${ALLOWED_ERROR_RES[@]}"; do
+                error_lines=$(printf '%s\n' "$error_lines" | grep -vE "$pat")
+            done
+        fi
+        if [ -n "$error_lines" ]; then
+            unexpected=$(printf '%s\n' "$error_lines" | grep -cE "$ERROR_RE" || true)
+        fi
+    fi
+    marker_ok=0
+    [ "${marker##*: }" = "OK" ] && marker_ok=1
+    if [ "$code" -eq 0 ] && [ "$marker_ok" -eq 1 ] && [ "$unexpected" -eq 0 ]; then
+        printf '%-32s OK\n' "$test"
+        continue
+    fi
     reason="$marker"
     [ -z "$reason" ] && reason="no SMOKE marker (exit $code)"
+    if [ "$unexpected" -gt 0 ]; then
+        if [ "$marker_ok" -eq 1 ] && [ "$code" -eq 0 ]; then
+            reason="$unexpected unexpected engine error(s) despite OK marker"
+        else
+            reason="$reason; $unexpected engine error(s)"
+        fi
+    fi
     printf '%-32s FAIL: %s\n' "$test" "$reason"
     FAILED+=("$test")
-    printf '%s\n' "$output" | grep -E 'SCRIPT ERROR|Parse Error|FAIL:' | head -6 | sed 's/^/    /'
+    printf '%s\n' "$output" | grep -E "$ERROR_RE|SCRIPT ERROR|Parse Error|FAIL:" | head -6 | sed 's/^/    /'
 done
 
 # Slowest-tests summary (per-test wall time under parallel load).

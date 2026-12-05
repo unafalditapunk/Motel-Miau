@@ -60,8 +60,13 @@ var _level_mats: Dictionary = {}
 ## still occlude. Recomputed lazily when _light_field_dirty.
 var _world_light_field: Dictionary = {}
 var _light_field_dirty := true
-## Rooms whose cells_changed signal already feeds light-level
-## re-application (tile/carpet resyncs must run first, hence deferred).
+## room -> the exact bound Callable connected to its cells_changed
+## signal for light-level re-application (tile/carpet resyncs must run
+## first, hence deferred). Storing the callable lets forget_room
+## disconnect it: queue_free'd rooms stay alive until end of frame, and
+## without the stored handle a stale connection would make the next
+## _apply_light_levels re-connect the same callable and log a
+## duplicate-connection error.
 var _level_listening: Dictionary = {}
 ## room -> last configured light_type; a change re-runs
 ## _configure_room_mat so slider edits re-tint instantly.
@@ -100,7 +105,7 @@ func forget_room(room: Room) -> void:
 	_room_materials.erase(room)
 	_emissive_mats.erase(room)
 	_level_mats.erase(room)
-	_level_listening.erase(room)
+	_disconnect_room_cells(room)
 	_light_field_dirty = true
 	_room_light_sig.erase(room)
 	_room_home.erase(room)
@@ -551,6 +556,28 @@ func _cell_light_height(room: Room, cell: Vector2i) -> float:
 				h = maxf(h, block.elevation)
 	return h
 
+## Connects a room's cells_changed to light-level re-application exactly
+## once. The is_connected guard makes this idempotent even if forget_room
+## was skipped (e.g. a room freed outside unregister_room), and the bound
+## Callable is stored so _disconnect_room_cells can remove it later.
+func _listen_room_cells(room: Room) -> void:
+	if _level_listening.has(room):
+		return
+	var listener := _on_room_cells_changed.bind(room)
+	if not room.cells_changed.is_connected(listener):
+		room.cells_changed.connect(listener)
+	_level_listening[room] = listener
+
+## Drops the cells_changed connection recorded for a room. forget_room
+## calls this before registry removal / queue_free so the signal can
+## never outlive its visual state.
+func _disconnect_room_cells(room: Room) -> void:
+	var listener: Variant = _level_listening.get(room)
+	_level_listening.erase(room)
+	if listener is Callable and is_instance_valid(room) \
+			and room.cells_changed.is_connected(listener):
+		room.cells_changed.disconnect(listener)
+
 ## Recomputes every lit sprite's material: floor tiles and carpets
 ## per cell, blocks/furniture per brightest occupied cell. Sprites at
 ## level 0 (or in rooms with no material, e.g. buildings) get the
@@ -559,9 +586,7 @@ func _cell_light_height(room: Room, cell: Vector2i) -> float:
 func _apply_light_levels(room: Room) -> void:
 	if room == null or not is_instance_valid(room):
 		return
-	if not _level_listening.has(room):
-		_level_listening[room] = true
-		room.cells_changed.connect(_on_room_cells_changed.bind(room))
+	_listen_room_cells(room)
 	var room_mat := room.deemphasis_material
 	# The light field is world-space and shared: this room may be lit
 	# by a lamp in a NEIGHBORING room shining through a doorway.

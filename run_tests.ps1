@@ -4,7 +4,8 @@
 # independent processes with per-test scratch save dirs, so they run
 # in parallel (Jobs env/param, default: CPU count capped at 8;
 # -Jobs 1 for sequential). Reporting stays in the deterministic order
-# and the script exits nonzero if any test fails or is skipped.
+# and the script exits nonzero if any test fails, is skipped, or logs
+# an engine error outside the deliberate-failure allowlist.
 #
 # Usage:
 #   .\run_tests.ps1                      # uses the default Godot path below
@@ -52,6 +53,56 @@ $Tests = @(
     "InventoryPanelSmokeTest",
     "CurrencyPanelSmokeTest",
     "MipmapsSmokeTest"
+)
+
+# --- Engine-error gate --------------------------------------------------
+# A test is only OK when (a) the process exits 0, (b) its SMOKE marker is
+# OK, and (c) its output contains no engine/script error line outside the
+# deliberate-failure allowlist below. Godot's exit code does NOT reflect
+# runtime ERROR: logging, so a test can print OK while silently hitting a
+# duplicate-signal connection, a freed-instance access, etc. This gate is
+# what makes "ALL TESTS PASSED" actually mean clean.
+$ErrorPattern = '^(?:SCRIPT ERROR|ERROR|Parse Error|USER ERROR):'
+# Deliberate failure-path coverage: validation/refusal messages that tests
+# provoke on purpose. Defect classes (duplicate signal connects, freed-
+# instance access, type errors, parse errors) are intentionally ABSENT so
+# they still fail the run. Add narrow patterns only.
+$AllowedErrorPatterns = @(
+    'outside room',
+    'overlaps room',
+    'references missing destination room',
+    'needs at least one cell on each side',
+    'links a room to itself',
+    'already has connection',
+    'missing or invalid',
+    'missing block_placements array',
+    'missing furniture_placements array',
+    'is not valid JSON',
+    'could not create save dir',
+    'failed to save room',
+    'failed to save floor',
+    'has no floor_id',
+    'already has floor',
+    'cannot be used as a save directory',
+    'delete_floor:',
+    'load_floor:',
+    'add_room:',
+    'remove_spawn_point:',
+    'place_portal:',
+    'update_portal_destination:',
+    'Could not create directory:',
+    'Parse JSON failed',
+    'on yourself is not allowed',
+    'unknown peer ID',
+    'non-positive max_hp',
+    'duplicate or empty combatant id',
+    'cannot add combatants after start',
+    'already occupied',
+    'is not standable',
+    'has invalid HP',
+    'has no team',
+    'need at least 2',
+    'Z index to an invalid value'
 )
 
 if ($Filter -ne "") {
@@ -153,15 +204,38 @@ foreach ($test in $Tests) {
     if (Test-Path $r.Err) { $output += "`n" + (Get-Content $r.Err -Raw -ErrorAction SilentlyContinue) }
     $exitCode = if ($null -eq $r.Code) { -1 } else { $r.Code }
     $marker = [regex]::Match($output, "[A-Z_]+_SMOKE: (OK|FAILED[^\r\n]*)")
-    if ($exitCode -eq 0 -and $marker.Success -and $marker.Groups[1].Value -eq "OK") {
+    # Collect engine/script errors that aren't part of a deliberate
+    # failure-path test.
+    $errorLines = @()
+    foreach ($line in ($output -split "`n")) {
+        $trim = $line.TrimEnd()
+        if ($trim -match $ErrorPattern) {
+            $allowed = $false
+            foreach ($pat in $AllowedErrorPatterns) {
+                if ($trim -match $pat) { $allowed = $true; break }
+            }
+            if (-not $allowed) { $errorLines += $trim }
+        }
+    }
+    $markerOk = $marker.Success -and $marker.Groups[1].Value -eq "OK"
+    if ($exitCode -eq 0 -and $markerOk -and $errorLines.Count -eq 0) {
         Write-Host ("{0,-32} OK" -f $test)
     } else {
         $reason = if ($marker.Success) { $marker.Groups[1].Value } else { "no SMOKE marker (exit $exitCode)" }
+        if ($errorLines.Count -gt 0) {
+            if ($markerOk) {
+                $reason = "$($errorLines.Count) unexpected engine error(s) despite OK marker"
+            } else {
+                $reason = "$reason; $($errorLines.Count) engine error(s)"
+            }
+        }
         Write-Host ("{0,-32} FAIL: {1}" -f $test, $reason)
         $failed += $test
-        # Surface script errors for debugging.
-        $errors = ($output -split "`n" | Where-Object { $_ -match "SCRIPT ERROR|Parse Error|FAIL:" } | Select-Object -First 6)
-        foreach ($line in $errors) { Write-Host "    $($line.Trim())" }
+        # Surface unexpected errors first, then assertion/script errors.
+        $shown = @()
+        $shown += ($errorLines | Select-Object -First 4)
+        $shown += ($output -split "`n" | Where-Object { $_ -match "SCRIPT ERROR|Parse Error|FAIL:" } | Select-Object -First 4)
+        foreach ($line in $shown) { Write-Host "    $($line.Trim())" }
     }
 }
 
