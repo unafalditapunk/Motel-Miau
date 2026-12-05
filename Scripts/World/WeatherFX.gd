@@ -7,6 +7,11 @@ extends CanvasLayer
 ## white light. The day/night grade lives in the room materials, so
 ## rain keeps its own fixed tint — cosmetic either way.
 ##
+## Weather is only VISIBLE while the local player stands in an
+## OUTDOOR room — step into a cozy/dark/building interior and the
+## rain and flashes disappear (you're inside). Rooms without a spec
+## count as outdoor, matching the lighting default.
+##
 ## Everything is cosmetic and local — in multiplayer each client
 ## renders its own rain from the synced weather state; only the
 ## flash timing differs, which nobody can tell apart.
@@ -32,6 +37,7 @@ var _flash_rect: ColorRect
 var _flash := 0.0
 var _flash_timer := 4.0
 var _storm := false
+var _active_count := 0
 
 func _ready() -> void:
 	layer = RAIN_LAYER
@@ -65,11 +71,11 @@ func _ready() -> void:
 ## storm=true speeds them up and enables the lightning timer.
 func set_weather(intensity: float, storm: bool) -> void:
 	_storm = storm
-	var count := int(clampf(intensity, 0.0, 1.4) * MAX_DROPS)
+	_active_count = int(clampf(intensity, 0.0, 1.4) * MAX_DROPS)
 	var view := _view_size()
 	for i in _drops.size():
-		var active := i < count
-		_drops[i].visible = active
+		var active := i < _active_count
+		_drops[i].visible = active and _player_outdoors()
 		if active and _drops[i].position == Vector2.ZERO:
 			_place_drop(i, view)
 	if not storm:
@@ -77,9 +83,13 @@ func set_weather(intensity: float, storm: bool) -> void:
 
 func _process(delta: float) -> void:
 	var view := _view_size()
+	var outdoors := _player_outdoors()
 	var speed_mult := STORM_SPEED_MULT if _storm else 1.0
 	for i in _drops.size():
 		var drop := _drops[i]
+		# Indoors: hide every drop and park them so stepping back
+		# outside resumes mid-air positions instead of reseeding.
+		drop.visible = i < _active_count and outdoors
 		if not drop.visible:
 			continue
 		var vel := _drop_vel[i]
@@ -93,7 +103,7 @@ func _process(delta: float) -> void:
 			_flash_timer = randf_range(3.5, 9.0)
 			_flash = 1.0
 	_flash = maxf(0.0, _flash - delta * 5.5)
-	_flash_rect.modulate.a = _flash * _flash * 0.6
+	_flash_rect.modulate.a = _flash * _flash * 0.6 * (1.0 if outdoors else 0.0)
 
 func _place_drop(index: int, view: Vector2) -> void:
 	var drop := _drops[index]
@@ -103,6 +113,21 @@ func _place_drop(index: int, view: Vector2) -> void:
 	_drop_vel[index] = vel
 	drop.position = Vector2(randf() * (view.x + 80.0) - 40.0,
 		randf() * -view.y)
+
+## True while the LOCAL player ("player" group — remote avatars are
+## "net_avatar") stands in an outdoor room, or when there's no floor
+## spec to classify (legacy worlds, fixtures). Building/cozy/dark
+## rooms count as indoors: no rain, no lightning flash.
+func _player_outdoors() -> bool:
+	var p := get_tree().get_first_node_in_group(&"player") as Player
+	if p == null or p.room == null:
+		return true
+	var mgr := get_tree().get_first_node_in_group(&"floor_managers") as FloorManager
+	if mgr == null or mgr.active_floor == null:
+		return true
+	var spec := mgr.active_floor.find_room_spec(p.room.room_coordinates)
+	return spec == null \
+		or spec.light_type == FloorRoomSpec.LightType.OUTDOOR
 
 func _new_drop_state(_drop: ColorRect) -> Vector2:
 	return Vector2(RAIN_WIND, RAIN_SPEED)
