@@ -42,7 +42,8 @@ TESTS=(
     AvatarPanelSmokeTest
     CombatCoreGroupSmokeTest
     CombatEncounterGroupSmokeTest
-    AmbientLightSmokeTest
+    DayNightCycleSmokeTest
+    RoomLightingSmokeTest
     CombatVfxSmokeTest
     AdministrationSmokeTest
     EnemyRosterSmokeTest

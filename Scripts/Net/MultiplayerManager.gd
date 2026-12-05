@@ -130,6 +130,10 @@ var _shutting_down := false
 var _shutdown_after := 0.0
 var _shutdown_elapsed := 0.0
 var _synced_msec := -1
+## Day/night sync: server pushes clock+weather state this often;
+## clients apply it and never simulate.
+const DAYNIGHT_SYNC_SECONDS := 3.0
+var _daynight_sync_elapsed := 0.0
 var _dump_at_msec := 0
 ## Client UI feedback: emitted for every build result this peer
 ## receives (accepted or rejected).
@@ -315,6 +319,13 @@ func _process(delta: float) -> void:
 				push_warning("MultiplayerManager: peer %d never completed world sync; disconnecting." % peer_id)
 				_pending_peers.erase(peer_id)
 				multiplayer.multiplayer_peer.disconnect_peer(peer_id)
+	# Server: periodic day/night + weather state push so every client
+	# renders the same sky. Clients never simulate the cycle.
+	if mode == Mode.SERVER:
+		_daynight_sync_elapsed += delta
+		if _daynight_sync_elapsed >= DAYNIGHT_SYNC_SECONDS:
+			_daynight_sync_elapsed = 0.0
+			_broadcast_daynight()
 	if not _autowalk or not _connected or not world_synced:
 		return
 	_autowalk_timer += delta
@@ -535,7 +546,30 @@ func _complete_peer_join(peer_id: int) -> void:
 		body.room.room_coordinates,
 		body.grid_position, body.elevation, body.facing_direction,
 		_avatar_ids.get(peer_id, &""))
+	# Joiners get the current sky immediately instead of waiting for
+	# the next periodic push.
+	_broadcast_daynight(peer_id)
 	print("MultiplayerManager: peer %d joined (%d player(s) total)." % [peer_id, _bodies.size()])
+
+## Pushes the authoritative clock+weather to one peer (join) or all
+## peers (periodic). No-op when no DayNightCycle exists.
+func _broadcast_daynight(peer_id: int = 0) -> void:
+	var cycle := _daynight_cycle()
+	if cycle == null:
+		return
+	if peer_id > 0:
+		_rpc_daynight_sync.rpc_id(peer_id, cycle.time_hours,
+			cycle.weather, cycle.weather_time_left())
+	else:
+		_rpc_daynight_sync.rpc(cycle.time_hours, cycle.weather,
+			cycle.weather_time_left())
+
+func _daynight_cycle() -> DayNightCycle:
+	for node in get_tree().get_nodes_in_group(DayNightCycle.GROUP):
+		var cycle := node as DayNightCycle
+		if cycle != null and is_instance_valid(cycle):
+			return cycle
+	return null
 
 func _on_peer_disconnected(peer_id: int) -> void:
 	if mode != Mode.SERVER:
@@ -2382,6 +2416,17 @@ func _rpc_welcome(room_id: Vector2i, cell: Vector2i, cell_elevation: float,
 				if entry.size() > 6 else &""
 			_request_avatar_spawn(int(entry[0]), StringName(str(entry[1])), entry[2],
 				entry[3], entry[4], entry[5], avatar_id)
+
+## Server -> clients: authoritative day/night clock + weather.
+## Pushed on join and every DAYNIGHT_SYNC_SECONDS; clients apply and
+## never simulate (DayNightCycle._simulating gates on Mode.CLIENT).
+@rpc("authority", "call_remote", "reliable")
+func _rpc_daynight_sync(hours: float, weather: int, weather_left: float) -> void:
+	if multiplayer.is_server():
+		return
+	var cycle := _daynight_cycle()
+	if cycle != null:
+		cycle.apply_synced_state(hours, weather, weather_left)
 
 ## Server -> all clients: a player entered the world (or a floor the
 ## recipient just transitioned to — sent rpc_id in that case).

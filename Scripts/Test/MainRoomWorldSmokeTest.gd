@@ -131,7 +131,9 @@ func _run_checks() -> void:
 	_expect(_world.room == _room_world.get_room(Vector2i.ZERO), "World room is not registered as room (0, 0)")
 	_expect(_world.room.room_coordinates == Vector2i.ZERO, "World room coordinates are %s" % _world.room.room_coordinates)
 	_expect(_player != null and _player.room == _world.room, "player is not bound to the World room")
-	_expect(_world.room.deemphasis_material == null, "primary room has a deemphasis material")
+	# Materials persist at strength 0 for room lighting — "clean"
+	# means effective strength ~0, not material == null.
+	_expect(_emphasis_of(_world.room) < 0.01, "primary room is deemphasized")
 	for room_coordinates in coordinates:
 		if room_coordinates == Vector2i.ZERO:
 			continue
@@ -151,6 +153,14 @@ func _run_checks() -> void:
 	# applies its shader to the foe.
 	if _ring_room_seen:
 		_place_player(_ring_room_id, _ring_local_cell)
+
+## Effective deemphasis strength of a room's material (0 = clean).
+func _emphasis_of(room: Room) -> float:
+	var mat := room.deemphasis_material as ShaderMaterial
+	if mat == null:
+		return 0.0
+	var value: Variant = mat.get_shader_parameter(&"strength")
+	return float(value) if value != null else 0.0
 
 func _place_player(room_coordinates: Vector2i, local_cell: Vector2i) -> void:
 	var room := _room_world.get_room(room_coordinates)
@@ -192,7 +202,7 @@ func _test_transition() -> void:
 	var center := _room_world.get_room(Vector2i.ZERO)
 	var right := _room_world.get_room(expected_room)
 	_expect(center != null and center.deemphasis_material != null, "old primary room was not deemphasized")
-	_expect(right != null and right.deemphasis_material == null, "new primary room is still deemphasized")
+	_expect(right != null and _emphasis_of(right) < 0.01, "new primary room is still deemphasized")
 	var far_corner := _room_world.get_room(Vector2i(0, 2))
 	_expect(far_corner != null and not far_corner.visible, "room outside the connection neighborhood is still visible")
 	_expect(center != null and center.visible, "connected center room hidden while standing in ring room")

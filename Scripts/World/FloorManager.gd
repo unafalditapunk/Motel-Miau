@@ -1705,6 +1705,24 @@ func set_room_enemy_spawns(room_id: Vector2i, spawns: Array) -> bool:
 	mark_floor_dirty(active_floor.floor_id)
 	return true
 
+## Sets a room's lighting class (Creation Mode room panel slider).
+## LightType ints: 0 outdoor, 1 building, 2 cozy, 3 dark. Persists
+## layout.json like the other spec flags.
+func set_room_light_type(room_id: Vector2i, light_type: int) -> bool:
+	if structural_edits_readonly():
+		_refuse_readonly("set_room_light_type")
+		return false
+	if active_floor == null:
+		push_error("FloorManager.set_room_light_type requires an active floor.")
+		return false
+	var spec := active_floor.find_room_spec(room_id)
+	if spec == null:
+		return false
+	spec.light_type = clampi(light_type, 0, 3) as FloorRoomSpec.LightType
+	_persist_room_layout(active_floor)
+	mark_floor_dirty(active_floor.floor_id)
+	return true
+
 # ------------------------------------------------------------------
 # Floor portals (Phase P1): FloorPortal resources on Floor.portals —
 # global world cells that transition the player to another Floor.
@@ -2166,6 +2184,9 @@ static func spec_from_layout_entry(entry: Dictionary) -> FloorRoomSpec:
 		if EnemyCatalog.has(enemy_id) and count > 0:
 			spawns.append({"enemy": String(enemy_id), "count": count})
 	spec.enemy_spawns = spawns
+	# Lighting class (room panel slider). Missing key (older
+	# layout.json) defaults to outdoor.
+	spec.light_type = clampi(int(entry.get("light_type", 0)), 0, 3) as FloorRoomSpec.LightType
 	var sections: Array[Rect2i] = []
 	for raw in entry.get("sections", []):
 		if raw is Array and (raw as Array).size() == 4:

@@ -47,9 +47,9 @@ const ROOM_LABEL_SCRIPT := preload("res://Scripts/World/RoomLabel.gd")
 
 @export_group("Neighbor De-Emphasis")
 @export var neighbor_saturation := 0.2
-@export var neighbor_brightness := 0.65
+@export var neighbor_brightness := 0.36
 @export var neighbor_alpha := 1.0
-@export var neighbor_blur := 2.0
+@export var neighbor_blur := 0.4
 @export var emphasis_transition_duration := 0.15
 
 @export_group("Connection Markers")

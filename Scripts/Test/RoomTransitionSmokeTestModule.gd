@@ -116,7 +116,9 @@ func _test_cardinal_transitions() -> void:
 
 	var right_room := _room_world.get_room(Vector2i(1, 0))
 	var center_room := _room_world.get_room(Vector2i.ZERO)
-	_expect(center_room != null and center_room.deemphasis_material == null, "center room not primary after returning")
+	# Materials persist at strength 0 for room lighting — "clean"
+	# means effective strength ~0, not material == null.
+	_expect(center_room != null and _emphasis_of(center_room) < 0.01, "center room not primary after returning")
 	_expect(right_room != null and right_room.deemphasis_material != null, "right room lost deemphasis after primary moved back")
 
 func _test_missing_boundaries() -> void:
@@ -154,3 +156,11 @@ func _test_camera_settled() -> void:
 	var expected := _player.global_position + _camera.focus_offset \
 		+ _player.camera_focus_offset()
 	_expect(_camera.global_position.distance_to(expected) < 1.0, "camera did not follow player after transitions: %s vs %s" % [_camera.global_position, expected])
+
+## Effective deemphasis strength of a room's material (0 = clean).
+func _emphasis_of(room: Room) -> float:
+	var mat := room.deemphasis_material as ShaderMaterial
+	if mat == null:
+		return 0.0
+	var value: Variant = mat.get_shader_parameter(&"strength")
+	return float(value) if value != null else 0.0

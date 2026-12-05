@@ -30,9 +30,9 @@ player_scene = ExtResource("9")
 primary_room_coordinates = Vector2i(0, 0)
 deemphasize_neighbors = true
 neighbor_saturation = 0.2
-neighbor_brightness = 0.65
+neighbor_brightness = 0.36
 neighbor_alpha = 1.0
-neighbor_blur = 2.0
+neighbor_blur = 0.4
 emphasis_transition_duration = 0.0
 room_slide_duration = 0.0
 

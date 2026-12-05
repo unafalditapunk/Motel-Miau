@@ -133,13 +133,17 @@ func _run_command(text: String) -> String:
 	var command := parts[0].to_lower()
 	match command:
 		"/help":
-			return "Commands: /setlevel <1-5>, /summon <enemy>, /give <item> [count], /help"
+			return "Commands: /setlevel <1-5>, /summon <enemy>, /give <item> [count], /time [set <phase|hour>], /weather <clear|cloudy|rain|storm>, /help"
 		"/setlevel":
 			return _cmd_setlevel(parts)
 		"/summon":
 			return _cmd_summon(parts)
 		"/give":
 			return _cmd_give(parts)
+		"/time":
+			return _cmd_time(parts)
+		"/weather":
+			return _cmd_weather(parts)
 		_:
 			return "!Unknown command: %s" % text
 
@@ -196,6 +200,64 @@ static func _give_usage() -> String:
 	for id in ItemCatalog.ids():
 		names.append(String(id))
 	return ", ".join(names)
+
+func _daynight() -> DayNightCycle:
+	for node in get_tree().get_nodes_in_group(DayNightCycle.GROUP):
+		var cycle := node as DayNightCycle
+		if cycle != null and is_instance_valid(cycle):
+			return cycle
+	return null
+
+static func _weather_name(weather: int) -> String:
+	return ["clear", "cloudy", "rain", "storm"][clampi(weather, 0, 3)]
+
+## Named phases for /time set — representative hours inside each
+## phase() band.
+const TIME_PHASES := {
+	"midnight": 0.0, "dawn": 5.5, "day": 10.0, "noon": 12.0,
+	"afternoon": 15.0, "dusk": 19.0, "night": 22.0,
+}
+
+func _cmd_time(parts: Array) -> String:
+	var cycle := _daynight()
+	if cycle == null:
+		return "!No day/night cycle found."
+	if parts.size() < 2:
+		return _time_report(cycle)
+	if parts[1].to_lower() != "set":
+		return "!Usage: /time [set <phase|hour>]"
+	if parts.size() < 3:
+		return "!Usage: /time set <midnight|dawn|day|noon|afternoon|dusk|night|hour>"
+	var arg: String = parts[2].to_lower()
+	if TIME_PHASES.has(arg):
+		cycle.set_time_hours(float(TIME_PHASES[arg]))
+		return "Time set to %s." % arg
+	if arg.is_valid_float():
+		var hour: float = arg.to_float()
+		if hour < 0.0 or hour >= 24.0:
+			return "!Hour must be 0-24."
+		cycle.set_time_hours(hour)
+		return "Time set to %02d:%02d." % [int(hour), int(fmod(hour, 1.0) * 60.0)]
+	return "!Unknown time '%s' — try midnight, dawn, day, noon, afternoon, dusk, night, or an hour 0-24." % parts[2]
+
+func _time_report(cycle: DayNightCycle) -> String:
+	var hour := int(cycle.time_hours)
+	var minute := int(fmod(cycle.time_hours, 1.0) * 60.0)
+	return "Time %02d:%02d (%s), weather: %s." % [
+		hour, minute, cycle.phase(), _weather_name(cycle.weather)]
+
+func _cmd_weather(parts: Array) -> String:
+	var cycle := _daynight()
+	if cycle == null:
+		return "!No day/night cycle found."
+	if parts.size() < 2:
+		return "!Usage: /weather <clear|cloudy|rain|storm>"
+	var names := ["clear", "cloudy", "rain", "storm"]
+	var index := names.find(parts[1].to_lower())
+	if index < 0:
+		return "!Unknown weather '%s' — clear, cloudy, rain, or storm." % parts[1]
+	cycle.set_weather(index)
+	return "Weather set to %s." % names[index]
 
 ## Chat name -> EnemyCatalog id. Catalog ids pass through directly;
 ## "slime" and "baby_blue_slime" are aliases for the blue slime.
@@ -258,15 +320,29 @@ func _completions(head: String, token: String) -> Array[String]:
 	var out: Array[String] = []
 	var lt := token.to_lower()
 	if head == "":
-		for cmd in ["/help", "/setlevel", "/summon", "/give"]:
+		for cmd in ["/help", "/setlevel", "/summon", "/give", "/time", "/weather"]:
 			if cmd.begins_with(lt):
 				out.append(cmd)
 		return out
+	var head_parts := head.split(" ", false)
+	if head_parts.is_empty():
+		return out
+	var depth := head_parts.size()
+	# /time has a second argument level ("set <phase>"); every other
+	# command only completes its first argument.
+	if head_parts[0].to_lower() == "/time":
+		if depth == 1:
+			options_from(["set"], lt, out)
+		elif depth == 2 and head_parts[1].to_lower() == "set":
+			var phases: Array = TIME_PHASES.keys()
+			phases.sort()
+			options_from(phases, lt, out)
+		return out
 	# Only the first argument completes — deeper tokens get nothing.
-	if head.split(" ", false).size() != 1:
+	if depth != 1:
 		return out
 	var options: Array[String] = []
-	match head.split(" ", false)[0].to_lower():
+	match head_parts[0].to_lower():
 		"/summon":
 			options = _summon_names()
 		"/setlevel":
@@ -277,10 +353,17 @@ func _completions(head: String, token: String) -> Array[String]:
 		"/give":
 			for id in ItemCatalog.ids():
 				options.append(String(id))
+		"/weather":
+			options = ["clear", "cloudy", "rain", "storm"]
 	for opt in options:
 		if opt.to_lower().begins_with(lt):
 			out.append(opt)
 	return out
+
+func options_from(candidates: Array, lt: String, out: Array[String]) -> void:
+	for opt in candidates:
+		if String(opt).to_lower().begins_with(lt):
+			out.append(String(opt))
 
 func _apply_tab_match() -> void:
 	if _tab_matches.is_empty():

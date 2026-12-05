@@ -230,6 +230,11 @@ var _room_panel_show_outside: CheckBox
 ## outside admin mode — normal Creation Mode keeps the plain panel.
 var _room_panel_hostile: CheckBox
 var _room_panel_enemies: Button
+## Lighting class picker (Creation Mode room panel): 0 outdoor,
+## 1 building, 2 cozy, 3 dark — one type per room. HSlider with a
+## label naming the current type.
+var _room_panel_light: HSlider
+var _room_panel_light_label: Label
 ## Enemy catalogue panel (admin mode, R key or the room panel's
 ## Enemies button): one SpinBox per EnemyCatalog id setting the
 ## room's max concurrent alive count. _enemy_panel_room is the Room
@@ -424,6 +429,24 @@ func _build_room_panel() -> void:
 	_room_panel_show_outside.text = "Show outside"
 	_room_panel_show_outside.toggled.connect(_on_room_option_toggled)
 	options.add_child(_room_panel_show_outside)
+	# Lighting class slider — 4 stops, one type per room.
+	var light_row := HBoxContainer.new()
+	light_row.add_theme_constant_override(&"separation", 8)
+	var light_title := Label.new()
+	light_title.text = "Lighting:"
+	PixelUi.style_label(light_title, PixelUi.TEXT_DIM)
+	light_row.add_child(light_title)
+	_room_panel_light_label = Label.new()
+	PixelUi.style_label(_room_panel_light_label, PixelUi.TEXT_DIM)
+	light_row.add_child(_room_panel_light_label)
+	_room_panel_light = HSlider.new()
+	_room_panel_light.min_value = 0
+	_room_panel_light.max_value = 3
+	_room_panel_light.step = 1
+	_room_panel_light.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_room_panel_light.value_changed.connect(_on_room_light_changed)
+	light_row.add_child(_room_panel_light)
+	options.add_child(light_row)
 	_room_panel_hostile = CheckBox.new()
 	_room_panel_hostile.name = "HostileRoomCheck"
 	_room_panel_hostile.text = "Hostile Room"
@@ -1664,7 +1687,59 @@ func _open_room_panel(room: Room) -> void:
 	# not emit toggled, so this never retriggers the handler.
 	_room_panel_show_from_outside.set_pressed_no_signal(room.show_from_outside)
 	_room_panel_show_outside.set_pressed_no_signal(room.show_outside)
+	var light_spec := floor_manager.active_floor.find_room_spec(room.room_coordinates) \
+		if floor_manager != null and floor_manager.active_floor != null else null
+	var light_type := light_spec.light_type if light_spec != null else FloorRoomSpec.LightType.OUTDOOR
+	_room_panel_light.set_value_no_signal(light_type)
+	_room_panel_light_label.text = _light_type_name(light_type)
+	# HSlider has no disabled flag — gate input via mouse_filter and
+	# dim the whole row when the spec can't be edited.
+	var light_locked := _structural_readonly() or light_spec == null
+	_room_panel_light.mouse_filter = Control.MOUSE_FILTER_IGNORE if light_locked \
+		else Control.MOUSE_FILTER_STOP
+	_room_panel_light.modulate.a = 0.45 if light_locked else 1.0
+	_room_panel_light_label.modulate.a = _room_panel_light.modulate.a
 	_room_panel_layer.visible = true
+
+## Display name for the lighting slider stops.
+func _light_type_name(light_type: int) -> String:
+	match light_type:
+		FloorRoomSpec.LightType.BUILDING: return "Building"
+		FloorRoomSpec.LightType.COZY: return "Cozy"
+		FloorRoomSpec.LightType.DARK: return "Dark"
+	return "Outdoor"
+
+## Lighting slider: persists the room's light class via
+## FloorManager.set_room_light_type, then refreshes room visuals so
+## the material swap (building exemption, mood tint, lamp pools)
+## applies immediately instead of waiting for the next emphasis pass.
+func _on_room_light_changed(value: float) -> void:
+	var room := _room_panel_room
+	if room == null or not is_instance_valid(room):
+		return
+	_room_panel_light_label.text = _light_type_name(int(value))
+	if _structural_readonly():
+		var mgr := _floor_manager()
+		var ro_spec := mgr.active_floor.find_room_spec(room.room_coordinates) \
+			if mgr != null and mgr.active_floor != null else null
+		var ro_type := ro_spec.light_type if ro_spec != null else 0
+		_room_panel_light.set_value_no_signal(ro_type)
+		_room_panel_light_label.text = _light_type_name(ro_type)
+		return
+	var floor_manager := _floor_manager()
+	if floor_manager != null \
+			and floor_manager.set_room_light_type(room.room_coordinates, int(value)):
+		_room_panel_status.text = "Lighting: %s." % _light_type_name(int(value))
+		if _room_world != null and _room_world.visuals != null:
+			_room_world.visuals.refresh()
+	else:
+		var mgr := _floor_manager()
+		var spec := mgr.active_floor.find_room_spec(room.room_coordinates) \
+			if mgr != null and mgr.active_floor != null else null
+		var cur := spec.light_type if spec != null else 0
+		_room_panel_light.set_value_no_signal(cur)
+		_room_panel_light_label.text = _light_type_name(cur)
+		_room_panel_status.text = "Lighting change save failed — no active floor or room spec."
 
 ## Checkbox toggle on an existing room: applies live (with the usual
 ## show/hide animation), mirrors the flags onto the floor spec, and

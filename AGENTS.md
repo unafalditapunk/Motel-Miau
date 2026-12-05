@@ -37,7 +37,8 @@ CreationModeSmokeTest,
 TransitionOverlaySmokeTest,
 AvatarPanelSmokeTest, CombatCoreGroupSmokeTest,
 CombatEncounterGroupSmokeTest,
-AmbientLightSmokeTest,
+DayNightCycleSmokeTest,
+RoomLightingSmokeTest,
 CombatVfxSmokeTest, AdministrationSmokeTest,
 EnemyRosterSmokeTest, HostileSpawnSmokeTest,
 MipmapsSmokeTest.
@@ -896,17 +897,53 @@ bullets below.
   assign `variant_set` on the tile def. `TileVariantSmokeTest`
   covers generation, determinism, distribution, sprite wiring, and
   fallback with a procedural 256×256 source.
-- Ambient light (`AmbientLight`, Scripts/World +
-  `Shaders/AmbientLight.gdshader`): WorldBootstrap adds an
-  `AmbientLight` CanvasLayer (layer 2 — above the root canvas where
-  all world sprites live, below every UI CanvasLayer which starts at
-  CombatUI=5). It holds a fullscreen ColorRect whose shader uses
-  `render_mode blend_mul` + SCREEN_UV to multiply the world by a
-  cool-top/warm-bottom gradient — mood grading without touching any
-  sprite material, so NeighborDeemphasis/self_modulate still work.
-  `top_color`/`bottom_color` are Color uniforms (and @exports on the
-  node) for per-floor retuning. NOTE: Godot shaders do NOT support
-  `##` doc comments — use `//`.
+- Room lighting + day/night (`FloorRoomSpec.light_type`,
+  `RoomVisuals`, `DayNightCycle`, `Shaders/NeighborDeemphasis.gdshader`):
+  ALL world lighting lives in the per-room deemphasis ShaderMaterial —
+  there is NO screen-space grade overlay (AmbientLight/RoomLightMask
+  were removed; do not reintroduce a fullscreen multiply or sprites
+  double-grade). Each room spec carries a LightType — OUTDOOR (0,
+  default; `sky_grade=1`, follows the day/night cycle), BUILDING (1;
+  NO material ever — always bright, skips neighbor dimming too),
+  COZY (2; `mood_active` + dim tint), DARK (3; near-black mood tint).
+  Set in Creation Mode's room panel via the Lighting slider
+  (FloorEditor `_room_panel_light` → `FloorManager.set_room_light_type`,
+  persisted as `light_type` in layout.json — missing key = outdoor;
+  slider calls `room_world.visuals.refresh()` for instant re-tint).
+  The shader evaluates per-pixel: vertex() passes screen position
+  through CANVAS_MATRIX; fragment applies mood tint OR sky gradient
+  (grade_top/bottom at screen-Y), then lamp pools — up to 8 lamps as
+  vec4 uniform arrays (world-px pos + radius, color*energy) reconstructed
+  per pixel via cam_center/cam_zoom unprojection — then neighbor
+  deemphasis (strength desat/dim/blur/alpha) LAST so dimmed rooms dim
+  their lamps too. strength=0 is TRUE identity (sat_mix base is 1.0 —
+  materials now persist at strength 0 for lighting, so any residual
+  desat would wash the world). RoomVisuals decides per room:
+  `_room_light_type` (floor_managers group → active_floor spec),
+  `_configure_room_mat` (sky/mood/lamps, re-runs on light_type sig
+  change), `_on_room_content_changed` refreshes lamp uniforms,
+  `set_sky_grade(top,bottom,screen_h,cam,zoom)` is pushed EVERY FRAME
+  by DayNightCycle._apply_visuals (post weather dim/desat). Players
+  aren't room children: DayNightCycle._sync_player_materials mirrors
+  `player.room.deemphasis_material` onto every Player visual each
+  frame (remote avatars included); enemies inherit free via
+  CombatManager's existing per-frame room.deemphasis_material sync.
+- Day/night + weather (`DayNightCycle`, Scripts/World +
+  `WeatherFX`): WorldBootstrap adds a `DayNightCycle` Node (group
+  `day_night_cycles`) that advances `time_hours` (full day =
+  `cycle_seconds`, default 1200s) and a random-walk `weather`
+  (CLEAR/CLOUDY/RAIN/STORM). Each frame it interpolates the sky grade
+  through GRADE_KEYS (night→dawn→day→dusk), applies WEATHER_GRADE
+  dim/desat, and pushes the result into room materials via
+  `RoomVisuals.set_sky_grade`; WeatherFX (CanvasLayer 1 rain, layer 3
+  lightning flash) renders pooled rain streaks + storm flashes. Gameplay scales read
+  by CombatManager: `spawn_interval_scale` (spawn director interval),
+  `enemy_hp_scale`/`enemy_damage_scale` (Combatant.max_hp and
+  `Combatant.damage_mult` — the resolver multiplies outgoing damage
+  by it). Night = faster spawns + tankier/harder enemies; `gameplay_effects`
+  export disables the scales. MULTIPLAYER: server/standalone simulate;
+  clients get `_rpc_daynight_sync` every 3s + on join and only render.
+  DebugChat exposes /time and /weather <state> (no hotkeys).
 - Texture filtering / 0.5× zoom shimmer (recurring bug — read before
   "fixing" zoom quality): all sprite `.import` files generate mipmaps.
   World-space sprites (tiles, carpets, markers, player, blocks,

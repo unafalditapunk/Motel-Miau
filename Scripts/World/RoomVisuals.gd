@@ -9,8 +9,30 @@ extends Node
 
 const NEIGHBOR_DEEMPHASIS_SHADER := preload("res://Shaders/NeighborDeemphasis.gdshader")
 
+## Mood tints for interior light types (multiply on top of sprites).
+## Cozy = dim warm baseline, dark = near-black; lamp pools carry the
+## actual light. Building rooms never get a material (always bright);
+## outdoor rooms follow the sky grade instead.
+const ROOM_MOOD := {
+	FloorRoomSpec.LightType.COZY: Color(0.45, 0.38, 0.42),
+	FloorRoomSpec.LightType.DARK: Color(0.08, 0.07, 0.12),
+}
+## Lamp furniture → light pool, mirroring the shader's MAX_LAMPS=8.
+## radius is world px; color*energy is added per-pixel by falloff².
+const LAMP_DEFS := {
+	&"luxury_lamp": {"color": Color(1.0, 0.72, 0.38), "radius": 150.0, "energy": 1.0},
+	&"garden_lamp": {"color": Color(0.55, 0.85, 0.6), "radius": 130.0, "energy": 0.9},
+	&"broken_lamp": {"color": Color(1.0, 0.55, 0.28), "radius": 85.0, "energy": 0.5},
+	&"broken_candle_lamp": {"color": Color(1.0, 0.5, 0.22), "radius": 62.0, "energy": 0.38},
+}
+const MAX_LAMPS := 8
+
 var _room_world: RoomWorld
+var _floor_manager: FloorManager
 var _room_materials: Dictionary = {}
+## room -> last configured light_type; a change re-runs
+## _configure_room_mat so slider edits re-tint instantly.
+var _room_light_sig: Dictionary = {}
 var _emphasis_from: Dictionary = {}
 var _emphasis_to: Dictionary = {}
 var _emphasis_tween: Tween
@@ -28,6 +50,8 @@ var _bulk_exit_rooms: Dictionary = {}
 
 func _init(room_world: RoomWorld) -> void:
 	_room_world = room_world
+	if not room_world.room_content_changed.is_connected(_on_room_content_changed):
+		room_world.room_content_changed.connect(_on_room_content_changed)
 
 ## Records a room's resting screen position for slide animations.
 func set_room_home(room: Room, position: Vector2) -> void:
@@ -41,6 +65,7 @@ func forget_room(room: Room) -> void:
 	_bulk_exit_rooms.erase(room)
 	_concealed_rooms.erase(room)
 	_room_materials.erase(room)
+	_room_light_sig.erase(room)
 	_room_home.erase(room)
 	_emphasis_from.erase(room)
 	_emphasis_to.erase(room)
@@ -112,13 +137,119 @@ func _current_emphasis(room: Room) -> float:
 func _set_room_strength(room: Room, strength: float) -> void:
 	if room == null:
 		return
-	if strength <= 0.001:
+	# Building rooms stay at full brightness always — no material,
+	# no neighbor dimming, no grade.
+	if _room_light_type(room) == FloorRoomSpec.LightType.BUILDING:
 		if _room_materials.has(room):
 			room.clear_deemphasis()
 			_room_materials.erase(room)
+			_room_light_sig.erase(room)
 		return
 	var mat := _ensure_room_material(room)
+	_configure_room_mat(mat, room)
 	mat.set_shader_parameter(&"strength", strength)
+
+## The room's FloorRoomSpec.LightType (0 outdoor when no spec/floor).
+func _room_light_type(room: Room) -> int:
+	var mgr := _floor_mgr()
+	if mgr == null or mgr.active_floor == null or room == null:
+		return FloorRoomSpec.LightType.OUTDOOR
+	var spec := mgr.active_floor.find_room_spec(room.room_coordinates)
+	return spec.light_type if spec != null else FloorRoomSpec.LightType.OUTDOOR
+
+func _floor_mgr() -> FloorManager:
+	if _floor_manager == null or not is_instance_valid(_floor_manager):
+		if is_inside_tree():
+			_floor_manager = get_tree().get_first_node_in_group(&"floor_managers") \
+				as FloorManager
+	return _floor_manager
+
+## Pushes the room's lighting uniforms onto its material: sky_grade
+## for outdoor rooms (day/night cycle), mood tint + lamp pools for
+## cozy/dark interiors. Re-runs only when the light_type signature
+## changed; lamp positions refresh via room_content_changed.
+func _configure_room_mat(mat: ShaderMaterial, room: Room) -> void:
+	var light_type := _room_light_type(room)
+	if _room_light_sig.get(room, -1) == light_type:
+		return
+	_room_light_sig[room] = light_type
+	mat.set_shader_parameter(&"sky_grade",
+		1.0 if light_type == FloorRoomSpec.LightType.OUTDOOR else 0.0)
+	var mood: Color = ROOM_MOOD.get(light_type, Color(1, 1, 1, 1))
+	var has_mood := ROOM_MOOD.has(light_type)
+	mat.set_shader_parameter(&"mood_active", 1.0 if has_mood else 0.0)
+	mat.set_shader_parameter(&"mood_tint", mood)
+	# Lamp pools only exist in mood rooms (cozy/dark) — that's where
+	# light sources carry the room. Outdoor rooms follow the sky grade
+	# alone; building rooms never reach this code (no material).
+	var positions := PackedVector4Array()
+	var colors := PackedVector4Array()
+	if has_mood and room.block_layer != null:
+		for block in room.block_layer.blocks:
+			if positions.size() >= MAX_LAMPS:
+				break
+			var def: Dictionary = LAMP_DEFS.get(block.block_id, {})
+			if def.is_empty():
+				continue
+			var pos := _lamp_world_pos(room, block)
+			positions.append(Vector4(pos.x, pos.y, float(def["radius"]), 0.0))
+			var tint: Color = def["color"] * float(def["energy"])
+			colors.append(Vector4(tint.r, tint.g, tint.b, 0.0))
+	positions.resize(MAX_LAMPS)
+	colors.resize(MAX_LAMPS)
+	mat.set_shader_parameter(&"lamp_pos", positions)
+	mat.set_shader_parameter(&"lamp_col", colors)
+	mat.set_shader_parameter(&"lamp_count", _count_lamps(room))
+
+func _count_lamps(room: Room) -> int:
+	if room.block_layer == null or not ROOM_MOOD.has(_room_light_type(room)):
+		return 0
+	var count := 0
+	for block in room.block_layer.blocks:
+		if LAMP_DEFS.has(block.block_id):
+			count += 1
+	return mini(count, MAX_LAMPS)
+
+## World-px position of a lamp block's glow center — same projection
+## the shader's camera unprojection expects.
+func _lamp_world_pos(room: Room, block: Block) -> Vector2:
+	var cells := block.occupied_cells()
+	var center := Vector2(block.grid_position) + Vector2(block.footprint) * 0.5
+	if not cells.is_empty():
+		var sum := Vector2.ZERO
+		for cell in cells:
+			sum += Vector2(cell)
+		center = sum / cells.size()
+	var world_cell := room.cell_origin + Vector2i(center.floor())
+	return room.grid.grid_to_screen_position(
+		Vector2(world_cell), block.elevation + block.height * 0.5)
+
+## Furniture edits move/add/remove lamps — refresh the pool uniforms
+## on every material'd room (cheap; edits are rare).
+func _on_room_content_changed() -> void:
+	for room in _room_materials.keys():
+		if is_instance_valid(room) and is_instance_valid(_room_materials[room]):
+			_room_light_sig.erase(room)
+			_configure_room_mat(_room_materials[room], room)
+
+## DayNightCycle pushes the CURRENT sky grade (post weather dim/desat)
+## plus the camera transform every frame — outdoor rooms multiply
+## their sprites by it per pixel; mood rooms ignore it.
+func set_sky_grade(top: Color, bottom: Color, screen_height_px: float,
+		cam_center: Vector2, cam_zoom: float) -> void:
+	# Vibrance fades out as the grade brightens: full color lift in
+	# the dark, exactly 1.0 at daylight so outdoor sprites match the
+	# always-bright building rooms (which carry no material at all).
+	var avg_luma := (top.get_luminance() + bottom.get_luminance()) * 0.5
+	var vibrance := clampf(1.0 + (1.0 - avg_luma) * 0.35, 1.0, 1.3)
+	for mat in _room_materials.values():
+		if is_instance_valid(mat):
+			mat.set_shader_parameter(&"grade_top", top)
+			mat.set_shader_parameter(&"grade_bottom", bottom)
+			mat.set_shader_parameter(&"grade_vibrance", vibrance)
+			mat.set_shader_parameter(&"screen_height_px", screen_height_px)
+			mat.set_shader_parameter(&"cam_center", cam_center)
+			mat.set_shader_parameter(&"cam_zoom", cam_zoom)
 
 func _ensure_room_material(room: Room) -> ShaderMaterial:
 	var mat: ShaderMaterial = _room_materials.get(room)

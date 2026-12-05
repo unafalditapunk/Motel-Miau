@@ -75,6 +75,32 @@ const WANDER_STEP_SECONDS := 0.22
 ## freshly placed block — wider than a wander hop since the foe may
 ## be ringed by other enemies.
 const SHOVE_BUDGET := 10
+
+## Day/night + weather gameplay scales read the DayNightCycle group
+## per use; null in bare fixtures means "no cycle" = neutral scales.
+func _daynight_cycle() -> DayNightCycle:
+	var tree := get_tree()
+	if tree == null:
+		return null
+	for node in tree.get_nodes_in_group(DayNightCycle.GROUP):
+		var cycle := node as DayNightCycle
+		if cycle != null and is_instance_valid(cycle):
+			return cycle
+	return null
+
+## Day/night + weather gameplay scales. Neutral (1.0) when no cycle
+## exists — bare combat fixtures stay deterministic.
+func _enemy_hp_scale() -> float:
+	var cycle := _daynight_cycle()
+	return cycle.enemy_hp_scale() if cycle != null else 1.0
+
+func _enemy_damage_scale() -> float:
+	var cycle := _daynight_cycle()
+	return cycle.enemy_damage_scale() if cycle != null else 1.0
+
+func _spawn_interval_scale() -> float:
+	var cycle := _daynight_cycle()
+	return cycle.spawn_interval_scale() if cycle != null else 1.0
 ## Administration Mode spawn director: every SPAWN_INTERVAL seconds
 ## each configured room picks AT MOST ONE under-filled
 ## FloorRoomSpec.enemy_spawns entry (random when several qualify)
@@ -265,8 +291,8 @@ func _ready() -> void:
 	vfx.name = "CombatVfx"
 	add_child(vfx)
 	# Player-hurt vignette: screen-space red edge pulse on layer 4 —
-	# above the world canvas and AmbientLight grade (2), below
-	# CombatUI (5) and every panel layer, so UI stays untouched.
+	# above the world canvas (0), below CombatUI (5) and every panel
+	# layer, so UI stays untouched.
 	_hurt_layer = CanvasLayer.new()
 	_hurt_layer.name = "HurtFlash"
 	_hurt_layer.layer = 4
@@ -691,9 +717,11 @@ func _begin_encounter(room: Room) -> bool:
 		foe.combatant_id = foe_id
 		var foe_def := EnemyCatalog.def(_foe_catalog_id(foe))
 		var foe_combatant := Combatant.new(foe_id, foe.display_name,
-			ENEMY_TEAM, foe.world_cell, foe.max_hp, foe.elevation,
+			ENEMY_TEAM, foe.world_cell,
+			int(round(float(foe.max_hp) * _enemy_hp_scale())), foe.elevation,
 			foe.height_units,
 			int(foe_def.get("move_budget", MOVE_BUDGET)), 1.0)
+		foe_combatant.damage_mult = _enemy_damage_scale()
 		if i == 0:
 			_enemy_combatant = foe_combatant
 		_foe_combatants.append(foe_combatant)
@@ -1538,7 +1566,7 @@ func _shove_foe(room: Room, grid: CombatGrid, foe: CombatEnemy,
 func _update_enemy_spawns(delta: float) -> void:
 	_prune_roster()
 	if not _mp_allows_combat():
-		_spawn_countdown = SPAWN_INTERVAL
+		_spawn_countdown = SPAWN_INTERVAL * _spawn_interval_scale()
 		# Multiplayer drops any queued wave — spawning there would
 		# dump a backlog the player never asked for.
 		_pending_spawns.clear()
@@ -1552,7 +1580,7 @@ func _update_enemy_spawns(delta: float) -> void:
 	_spawn_countdown -= delta
 	if _spawn_countdown > 0.0:
 		return
-	_spawn_countdown = SPAWN_INTERVAL
+	_spawn_countdown = SPAWN_INTERVAL * _spawn_interval_scale()
 	_spawn_wave()
 	# Single-entry waves still land on the interval tick — drain the
 	# first queued spawn immediately.

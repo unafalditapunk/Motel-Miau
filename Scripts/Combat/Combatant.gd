@@ -33,6 +33,9 @@ var move_cells_used := 0
 ## Per-encounter abilities/effects (CombatSkillset). Null for enemies
 ## and fixtures without disciplines — they keep the basic attack.
 var skillset: CombatSkillset
+## Outgoing-damage multiplier read by CombatActionResolver (day/night
+## + weather scaling). 1.0 = unchanged; only enemies get bumped.
+var damage_mult := 1.0
 
 func _init(p_id: StringName = &"", p_name: String = "", p_team: StringName = &"",
 		p_cell: Vector2i = Vector2i.ZERO, p_max_hp: int = 0,

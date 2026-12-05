@@ -94,7 +94,8 @@ func attack(actor_id: StringName, target_id: StringName,
 	# A pending Drowsiness bonus is consumed by the executed attack.
 	var bonus := actor.skillset.consume_attack_bonus() \
 		if actor.skillset != null else 0
-	var damage := target.apply_damage(base_damage + bonus)
+	var damage := target.apply_damage(
+		int(round(float(base_damage) * actor.damage_mult)) + bonus)
 	actor.act_used = true
 	_session.on_attack_resolved(actor, target, damage)
 	return _ok(&"attack", actor_id, target_id, {
@@ -163,7 +164,8 @@ func use_ability(actor_id: StringName, target_id: StringName,
 	if target != null and int(def.get("damage", 0)) > 0:
 		if bool(def.get("is_attack", false)):
 			bonus = skillset.consume_attack_bonus()
-		damage = target.apply_damage(int(def["damage"]) + bonus)
+		damage = target.apply_damage(
+			int(round(float(int(def["damage"])) * actor.damage_mult)) + bonus)
 		target_hp = target.hp
 		target_defeated = not target.is_alive()
 	var self_damage := 0

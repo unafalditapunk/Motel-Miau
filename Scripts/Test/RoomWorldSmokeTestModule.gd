@@ -227,7 +227,9 @@ func _test_neighbor_emphasis() -> void:
 	if center == null:
 		return
 	_expect(_room_world.deemphasize_neighbors, "deemphasize_neighbors is disabled")
-	_expect(center.deemphasis_material == null, "primary room has a deemphasis material")
+	# Materials now persist at strength 0 for room lighting, so
+	# "primary/clean" means effective strength ~0, not material == null.
+	_expect(_emphasis_of(center) < 0.01, "primary room is deemphasized")
 	for room_coordinates in _expected_coordinates():
 		if room_coordinates == Vector2i.ZERO:
 			continue
@@ -243,10 +245,10 @@ func _test_neighbor_emphasis() -> void:
 	_room_world.set_primary_room(Vector2i(1, 0))
 	var new_primary := _room_world.get_room(Vector2i(1, 0))
 	var old_primary := _room_world.get_room(Vector2i.ZERO)
-	_expect(new_primary != null and new_primary.deemphasis_material == null, "new primary room is still deemphasized")
+	_expect(new_primary != null and _emphasis_of(new_primary) < 0.01, "new primary room is still deemphasized")
 	_expect(old_primary != null and old_primary.deemphasis_material != null, "old primary room was not deemphasized after switch")
 	_room_world.set_primary_room(Vector2i.ZERO)
-	_expect(center.deemphasis_material == null, "primary room did not return to normal after restore")
+	_expect(_emphasis_of(center) < 0.01, "primary room did not return to normal after restore")
 
 	if _player != null:
 		_expect(_player.material == null, "player has a deemphasis material")
@@ -262,3 +264,13 @@ func _test_neighbor_emphasis() -> void:
 	var neighbor := _room_world.get_room(Vector2i(-1, -1))
 	if neighbor != null and neighbor.block_layer != null:
 		_expect(neighbor.block_layer.blocks.size() == 3, "deemphasis changed neighbor room contents")
+
+## Effective deemphasis strength of a room's material (0 = clean).
+## Rooms keep their ShaderMaterial at strength 0 now that it also
+## carries the day/night grade + lamp uniforms.
+func _emphasis_of(room: Room) -> float:
+	var mat := room.deemphasis_material as ShaderMaterial
+	if mat == null:
+		return 0.0
+	var value: Variant = mat.get_shader_parameter(&"strength")
+	return float(value) if value != null else 0.0

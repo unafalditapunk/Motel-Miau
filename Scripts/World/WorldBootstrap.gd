@@ -88,13 +88,16 @@ func _ready() -> void:
 	floor_manager.floor_switched.connect(_on_floor_switched)
 	add_child(floor_manager)
 
-	# Ambient light grade: screen-space multiply overlay above the
-	# world canvas, below all UI layers.
-	var ambient_light := AmbientLight.new()
-	ambient_light.name = "AmbientLight"
-	add_child(ambient_light)
+	# Day/night cycle + weather: pushes the sky grade into every
+	# room's deemphasis material (outdoor rooms follow it, interiors
+	# keep their mood) and spawns rain/lightning FX; server-
+	# authoritative in multiplayer.
+	var day_night := DayNightCycle.new()
+	day_night.name = "DayNightCycle"
+	add_child(day_night)
 
 	_configure_room_world()
+
 	_net_args = MultiplayerManager.parse_args(OS.get_cmdline_user_args())
 	var net_client := int(_net_args.get("mode", -1)) == MultiplayerManager.Mode.CLIENT
 	# Floor-first boot: when a startup floor is configured the world is

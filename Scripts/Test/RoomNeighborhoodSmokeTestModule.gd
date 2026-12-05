@@ -160,7 +160,9 @@ func _run_checks() -> void:
 	var room_a := _room_world.get_room(A)
 	var room_b := _room_world.get_room(B)
 	var room_c := _room_world.get_room(C)
-	_expect(room_a != null and room_a.deemphasis_material == null, "primary room A has deemphasis material")
+	# Materials persist at strength 0 for room lighting — "clean"
+	# means effective strength ~0, not material == null.
+	_expect(room_a != null and _emphasis_of(room_a) < 0.01, "primary room A is deemphasized")
 	_expect(room_b != null and room_b.deemphasis_material != null, "neighbor B lacks deemphasis material")
 	_expect(room_c != null and room_c.deemphasis_material != null, "connected room C lacks deemphasis material")
 
@@ -203,7 +205,7 @@ func _run_checks() -> void:
 	_expect(not _room_visible(B), "room B visible though only connected to A, not C")
 	_expect(not _room_visible(D), "isolated room D visible after transition to C")
 	var room_c_primary := _room_world.get_room(C)
-	_expect(room_c_primary != null and room_c_primary.deemphasis_material == null, "new primary C still de-emphasized")
+	_expect(room_c_primary != null and _emphasis_of(room_c_primary) < 0.01, "new primary C still de-emphasized")
 	var room_a_after := _room_world.get_room(A)
 	_expect(room_a_after != null and room_a_after.deemphasis_material != null, "room A not de-emphasized after C became primary")
 
@@ -234,3 +236,13 @@ func _slide_regression_check() -> void:
 	_expect(_room_visible(Vector2i(0, 0)), "slide_all_in hid primary room A")
 	_expect(_room_visible(Vector2i(1, 0)), "slide_all_in hid neighbor room B")
 	_expect(_room_visible(Vector2i(5, 5)), "slide_all_in hid connected room C")
+
+## Effective deemphasis strength of a room's material (0 = clean).
+## Rooms keep their ShaderMaterial at strength 0 now that it also
+## carries the day/night grade + lamp uniforms.
+func _emphasis_of(room: Room) -> float:
+	var mat := room.deemphasis_material as ShaderMaterial
+	if mat == null:
+		return 0.0
+	var value: Variant = mat.get_shader_parameter(&"strength")
+	return float(value) if value != null else 0.0

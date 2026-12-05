@@ -1,6 +1,12 @@
 class_name FloorRoomSpec
 extends Resource
 
+## Room lighting class for the per-room grade material: OUTDOOR
+## rooms follow the day/night cycle, BUILDING rooms stay bright,
+## COZY rooms are dim with lamp pools, DARK rooms are near-black
+## except at light sources. One type per room; default is outdoor.
+enum LightType { OUTDOOR, BUILDING, COZY, DARK }
+
 ## One room slot inside a Floor definition. Room IDs are only unique
 ## within their floor; global_origin positions the room's local (0,0)
 ## cell in the floor's shared world cell grid.
@@ -49,6 +55,8 @@ extends Resource
 ## cap on a fixed interval — the count is a CONCURRENT cap, not a
 ## total. Entries with count <= 0 or unknown enemy ids are ignored.
 @export var enemy_spawns: Array[Dictionary] = []
+## Lighting class — see LightType. Serialized as an int in layout.json.
+@export var light_type := LightType.OUTDOOR
 
 ## Global cell rects that make up this spec's footprint: the stored
 ## sections, or the single global_origin+size rectangle.
