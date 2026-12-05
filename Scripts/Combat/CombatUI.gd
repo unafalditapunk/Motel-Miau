@@ -63,21 +63,6 @@ const KEYPAD_FPS := 8.0
 ## Gap between the keycap's bottom edge and the enemy's cell center —
 ## the sprite's head sits roughly 40-50px above its origin.
 const KEYPAD_GAP := 46.0
-## Turn timer hourglass (bottom-right): tile000 = full clock …
-## tile015 = empty. Frame + number track the player's remaining
-## turn seconds (CombatManager.TURN_TIME_SECONDS per turn).
-const HG_DIR := "res://Assets/UI/Sprites/hourglass/"
-const HG_FRAMES := [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
-const HG_SIZE := 88.0
-## Hourglass reset clip (animations/Resetting): played once each time
-## the player's turn ends, then the LAST frame holds until the next
-## player turn. Frames are NOT cropped — their opaque bounds differ
-## per frame and cropping would jitter the sprite.
-const HG_RESET_DIR := "res://Assets/UI/Sprites/hourglass/animations/Resetting/"
-const HG_RESET_FPS := 24.0
-## Corner-widget digit tint (hourglass) — the glyph rows themselves
-## are built by EdgyDigits, shared with HealthOrb.
-const HG_DIGIT_TINT := Color(0.85, 0.66, 0.40)
 ## "Leave Combat" break clips: a skeleton hand smashes each widget.
 ## Played once at the orb/hourglass screen positions on encounter
 ## end — 9 frames named NNN-frame-NNN.png, 64x64 source art.
@@ -148,27 +133,24 @@ var _orb_hp: Label:
 var _orb_textures: Array:
 	get:
 		return orb.textures if orb != null else []
-## Turn-timer hourglass widgets (bottom-right, standalone).
-var _hg: Control
-var _hg_tex: TextureRect
-## Crossfade partner for _hg_tex: the countdown blends between the
-## two nearest frames each frame instead of snapping.
-var _hg_tex_b: TextureRect
-var _hg_time: Label
-var _hg_digits: HBoxContainer
-var _hg_textures: Array[Texture2D] = []
-var _hg_frame := -1
-var _hg_pair := Vector2i(-1, -1)
-var _hg_seconds := -1
-## Reset-clip playback state: _hg_reset_seen tracks the manager's
-## turn_reset_count so each player-turn end triggers exactly one
-## play-through; _hg_reset_frame >= 0 means the clip owns the
-## texture (last frame holds through enemy turns).
-var _hg_reset_textures: Array[Texture2D] = []
-var _hg_reset_seen := -1
-var _hg_reset_frame := -1
-var _hg_reset_t := 0.0
-var _hg_was_active := false
+## Turn-timer hourglass widget (bottom-right, standalone). Tests read
+## the `_hg*` names below, so they forward to the widget.
+var hourglass: Hourglass
+var _hg: Control:
+	get:
+		return hourglass
+var _hg_tex: TextureRect:
+	get:
+		return hourglass.tex if hourglass != null else null
+var _hg_time: Label:
+	get:
+		return hourglass.time_label if hourglass != null else null
+var _hg_textures: Array:
+	get:
+		return hourglass.textures if hourglass != null else []
+var _hg_reset_textures: Array:
+	get:
+		return hourglass.reset_textures if hourglass != null else []
 
 func _ready() -> void:
 	layer = 5
@@ -285,49 +267,10 @@ func _build() -> void:
 	# Turn timer hourglass — bottom-right, standalone. Same treatment
 	# as the health orb: cropped frames + centered numeric readout.
 	# ------------------------------------------------------------------
-	_hg = Control.new()
-	_hg.anchor_left = 1.0
-	_hg.anchor_right = 1.0
-	_hg.anchor_top = 1.0
-	_hg.anchor_bottom = 1.0
-	_hg.offset_left = -HG_SIZE
-	_hg.offset_right = 0.0
-	_hg.offset_top = -HG_SIZE
-	_hg.offset_bottom = 0.0
-	_hg.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_hg.visible = false
-	add_child(_hg)
-
-	_hg_tex = TextureRect.new()
-	_hg_tex.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_hg_tex.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	_hg_tex.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	_hg_tex.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	_hg_tex.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_hg.add_child(_hg_tex)
-
-	_hg_tex_b = TextureRect.new()
-	_hg_tex_b.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_hg_tex_b.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	_hg_tex_b.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	_hg_tex_b.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	_hg_tex_b.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_hg_tex_b.visible = false
-	_hg.add_child(_hg_tex_b)
-
-	_hg_time = Label.new()
-	_hg_time.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_hg_time.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_hg_time.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_hg_time.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_hg_time.add_theme_color_override(&"font_outline_color",
-		Color(0.0, 0.0, 0.0, 0.9))
-	_hg_time.add_theme_constant_override(&"outline_size", 4)
-	PixelUi.style_label(_hg_time, PixelUi.TEXT_COLOR, 10, true)
-	_hg_time.visible = false
-	_hg.add_child(_hg_time)
-	_hg_digits = EdgyDigits.make_row()
-	_hg.add_child(_hg_digits)
+	hourglass = Hourglass.new()
+	hourglass.name = "Hourglass"
+	add_child(hourglass)
+	hourglass.build()
 
 	_result = Label.new()
 	_result.anchor_left = 0.5
@@ -382,7 +325,7 @@ func begin() -> void:
 	_play_break_clip(ORB_BREAK_DIR, _orb.get_global_rect().get_center(),
 		HealthOrb.ORB_SIZE, true)
 	_play_break_clip(HG_BREAK_DIR, _hg.get_global_rect().get_center(),
-		HG_SIZE, true)
+		Hourglass.HG_SIZE, true)
 
 func hide_ui() -> void:
 	_toolbar.visible = false
@@ -442,16 +385,6 @@ func _skill_icon_texture(ability_id: StringName) -> Texture2D:
 		tex = PixelUi.placeholder_icon(ability_id)
 	_skill_icon_cache[ability_id] = tex
 	return tex
-
-## Loads one UI frame cropped to its opaque pixels — the source
-## tiles carry a few px of transparent padding that would otherwise
-## show as a gap between the art and the screen edge. Goes through
-## load()/get_image() (not Image.load_from_file) so it survives export.
-func _load_cropped_frame(dir: String, index: int) -> Texture2D:
-	var src := load(dir + "tile%03d.png" % index) as Texture2D
-	if src == null:
-		return null
-	return TextureCropUtil.opaque_texture(src)
 
 ## Reserved for transient combat messages (hit lines, "Not enough
 ## time.", etc.). Currently a no-op — the banner is reserved for
@@ -1106,7 +1039,7 @@ func show_result(text: String) -> void:
 	_roster.visible = false
 	_hide_banner()
 	_play_break_clip(ORB_BREAK_DIR, orb_center, HealthOrb.ORB_SIZE)
-	_play_break_clip(HG_BREAK_DIR, hg_center, HG_SIZE)
+	_play_break_clip(HG_BREAK_DIR, hg_center, Hourglass.HG_SIZE)
 	_result.text = text
 	if text == "Victory!" and manager != null \
 			and manager.player != null \
@@ -1233,103 +1166,8 @@ func _process(delta: float) -> void:
 ## The widget stays visible for the whole encounter — it only hides
 ## outside combat.
 func _update_hourglass(delta: float) -> void:
-	if _hg == null:
-		return
-	var in_combat := manager != null and manager.session != null \
-		and manager.session.state == CombatSession.State.ACTIVE
-	if not in_combat:
-		_hg.visible = false
-		_hg_was_active = false
-		_hg_reset_frame = -1
-		return
-	if not _hg_was_active:
-		# Entering an encounter: sync the reset baseline so a count
-		# carried over from a previous fight doesn't replay the clip.
-		_hg_was_active = true
-		_hg_reset_seen = manager.turn_reset_count
-		_hg_reset_frame = -1
-		_hg_pair = Vector2i(-1, -1)
-	_hg.visible = true
-	# A player-turn end triggers exactly one reset play-through.
-	if manager.turn_reset_count != _hg_reset_seen:
-		_hg_reset_seen = manager.turn_reset_count
-		_hg_reset_frame = 0
-		_hg_reset_t = 0.0
-		_hg_reset_textures.clear()
-		var ri := 0
-		while ResourceLoader.exists(
-				HG_RESET_DIR + "tile%03d.png" % ri):
-			var raw := load(HG_RESET_DIR + "tile%03d.png" % ri) \
-				as Texture2D
-			if raw != null:
-				_hg_reset_textures.append(raw)
-			ri += 1
-		_hg_time.text = ""
-		EdgyDigits.set_row(_hg_digits, "", "", HG_DIGIT_TINT)
-		if not _hg_reset_textures.is_empty():
-			_hg_tex.texture = _hg_reset_textures[0]
-			_hg_tex_b.visible = false
-	if _hg_reset_frame >= 0:
-		if _hg_reset_textures.is_empty():
-			_hg_reset_frame = -1
-		else:
-			_hg_reset_t += delta
-			var f := mini(int(_hg_reset_t * HG_RESET_FPS),
-				_hg_reset_textures.size() - 1)
-			if f != _hg_reset_frame:
-				_hg_reset_frame = f
-				_hg_tex.texture = _hg_reset_textures[f]
-			# Reset frames are squarer art (48x48) than the cropped
-			# static tiles (52x63) — a square control lets them fill
-			# at the same on-screen height instead of letterboxing.
-			_hg.offset_left = -HG_SIZE
-			if manager.player_turn_active():
-				# Next player turn began — hand back to the countdown.
-				_hg_reset_frame = -1
-				_hg_frame = -1
-				_hg_pair = Vector2i(-1, -1)
-				_hg_seconds = -1
-			else:
-				# Enemy turns: play through, then hold the last frame.
-				if f >= _hg_reset_textures.size() - 1:
-					_hg_time.text = "00"
-					EdgyDigits.set_row(_hg_digits, "00", "",
-						HG_DIGIT_TINT)
-				return
-	if _hg_textures.is_empty():
-		for i in HG_FRAMES:
-			var tex := _load_cropped_frame(HG_DIR, i)
-			if tex != null:
-				_hg_textures.append(tex)
-	if _hg_textures.is_empty():
-		return
-	var ts := _hg_textures[0].get_size()
-	if ts.y > 0:
-		_hg.offset_left = -snappedf(HG_SIZE * ts.x / ts.y, 0.5)
-	var total := CombatManager.TURN_TIME_SECONDS
-	var left := clampf(manager.turn_time_left, 0.0, total)
-	# Smooth countdown: pos is the FRACTIONAL frame index — _hg_tex
-	# holds the floor frame and _hg_tex_b crossfades the next one in
-	# on top, so the sand drains continuously instead of stepping.
-	var pos := (1.0 - left / total) * float(_hg_textures.size() - 1)
-	var i0 := clampi(int(floor(pos)), 0, _hg_textures.size() - 1)
-	var i1 := mini(i0 + 1, _hg_textures.size() - 1)
-	var frac := clampf(pos - float(i0), 0.0, 1.0)
-	var pair := Vector2i(i0, i1)
-	if pair != _hg_pair:
-		_hg_pair = pair
-		_hg_tex.texture = _hg_textures[i0]
-		_hg_tex_b.texture = _hg_textures[i1]
-		_hg_frame = i0
-	_hg_tex_b.visible = i1 != i0 and frac > 0.001
-	if _hg_tex_b.visible:
-		_hg_tex_b.modulate.a = frac
-	var secs := int(ceil(left))
-	if secs != _hg_seconds:
-		_hg_seconds = secs
-		var label := "%02d" % secs
-		_hg_time.text = label
-		EdgyDigits.set_row(_hg_digits, label, "", HG_DIGIT_TINT)
+	if hourglass != null:
+		hourglass.update(delta, manager)
 
 func _unhandled_input(event: InputEvent) -> void:
 	if not _toolbar.visible or _result.visible:
