@@ -1106,7 +1106,13 @@ bullets below.
   static idles and the play_* calls no-op.
   `Player.set_character(root)` swaps the whole set at runtime: it
   reloads the four rotation textures into the `sprite_*` exports,
-  rebuilds SpriteFrames, and re-measures walk ground offsets.
+  rebuilds SpriteFrames, and re-measures walk ground offsets. The
+  sprite/animation layer itself lives in the `CharacterRig` child
+  (`Player/Rig`, `Scripts/Player/CharacterRig.gd`): Player forwards
+  `set_character`/`play_*`/`portrait_texture` plus the foot-line
+  measurement wrappers, and the rig drives the existing `$Visual`
+  sprite WITHOUT reparenting it (so `player.visual` and combat actor
+  lookups stay stable).
   `AvatarPanel` (`Scripts/UI/AvatarPanel.gd`, P key) is the picker:
   Normal Mode only (blocked during Build/Creation Mode, FloorPanel,
   transitions), race list left + variant list right with previews,
