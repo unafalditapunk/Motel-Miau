@@ -273,9 +273,10 @@ Turn-based combat lives in `Scripts/Combat/`:
   (`Assets/UI/Sprites/hourglass/`, tile000=full … tile015=empty)
   showing seconds-left centered, visible only on the player's turn.
   Both are 88px Controls flush at the corner (0 margin);
-  `_load_cropped_frame` crops each tile to its opaque pixels (the
-  source art has transparent padding) and the control is sized to
-  the texture aspect so nothing letterboxes. The hourglass is
+  `_load_cropped_frame` (via `TextureCropUtil.opaque_texture`) crops
+  each tile to its opaque pixels (the source art has transparent
+  padding) and the control is sized to the texture aspect so nothing
+  letterboxes. The hourglass is
   driven per-frame by `_update_hourglass` off
   `CombatManager.turn_time_left` — a 15s clock
   (`TURN_TIME_SECONDS`) reset on every player `turn_changed`,
@@ -487,9 +488,10 @@ Turn-based combat lives in `Scripts/Combat/`:
   teardown cleanup automatically.
 - Enemy loot: `EnemyCatalog` defs may carry `"loot"` — a drop table
   `[{"item", "chance", "min", "max"}]` rolled ONCE per kill in
-  `_on_attack_resolved`'s death branch (`_roll_enemy_loot`,
-  `randi_range`/`randf` like the rest of the file). Counts merge
-  into `_pending_loot` ({item_id: count}); at encounter end a
+  `_on_attack_resolved`'s death branch. The roll math lives in
+  `LootRoller.roll(enemy_id)` (pure `RefCounted`); the manager's
+  `_roll_enemy_loot` only merges the result into `_pending_loot`
+  ({item_id: count}). At encounter end a
   player VICTORY packs it into the chest (`_drop_victory_chest(loot)`
   / `_chest_wait_loot` across the deferred death-clip wait), while
   defeat/draw/cancel grants it directly via `_grant_loot` so earned
@@ -1310,8 +1312,9 @@ bullets below.
   info, Create/Cancel). Sections must be sized (2..1024 cells per axis,
   `Floor.MIN_ROOM_DIMENSION`), non-overlapping, edge-connected to the
   pending union, cell-clear of existing rooms, and the finished shape
-  must share an edge with an existing room (`_edges_touch` — corner
-  contact doesn't count); an empty floor accepts its first room.
+  must share an edge with an existing room
+  (`FloorGeometry.cells_share_edge` — corner contact doesn't count);
+  an empty floor accepts its first room.
   Preview colors: green valid / orange overlap / yellow isolated or
   disconnected / red invalid. Rooms may be non-rectangular: a spec's
   `shape_sections` (global rects, `FloorRoomSpec`) become the Room's

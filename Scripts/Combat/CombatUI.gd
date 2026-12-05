@@ -615,7 +615,10 @@ func _skill_icon_texture(ability_id: StringName) -> Texture2D:
 	var path := SKILL_ICON_DIR + String(ability_id) + ".png"
 	if ResourceLoader.exists(path):
 		var src := load(path) as Texture2D
-		if src != null:
+		# Keep the placeholder fallback for textures whose image cannot
+		# be read (the pre-extraction code only accepted a re-cropped
+		# ImageTexture, never the raw source).
+		if src != null and src.get_image() != null:
 			tex = TextureCropUtil.opaque_texture(src)
 	if tex == null:
 		tex = PixelUi.placeholder_icon(ability_id)
