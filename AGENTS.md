@@ -911,11 +911,21 @@ bullets below.
   persisted as `light_type` in layout.json — missing key = outdoor;
   slider calls `room_world.visuals.refresh()` for instant re-tint).
   The shader evaluates per-pixel: vertex() passes screen position
-  through CANVAS_MATRIX; fragment applies mood tint OR sky gradient
-  (grade_top/bottom at screen-Y), then `light_level` lerps ambient→
-  warm-white by level/8 (the ONLY lamp lighting — the old analytic
-  lamp pools are gone; `lamp_count` is pinned 0 and the shader's
-  dormant pool arrays are dead code), then neighbor
+  through CANVAS_MATRIX; fragment computes the sky gradient
+  (grade_top/bottom at screen-Y) for EVERY material'd room, then the
+  ambient is: mood rooms `mix(mood_tint, sky_amb, day*0.65)` where
+  `day = smoothstep(0.45,0.9,luma(sky_amb))` — night/dawn/dusk
+  grades are dim so interiors stay pure mood, clear day washes them
+  toward sky (sunlight through windows); sky rooms run SUN-AS-LIGHT:
+  `sun_level` (pushed per-frame, 0-12 day ramp) sets
+  `lit = mix(warmwhite, sky_amb, sun_f)` and
+  `shade = mix(sky_amb, sky_amb*vec3(0.5,0.55,0.7), sun_f)`, then
+  `ambient = mix(shade, lit, light_level/12)` — level 12 = full sky
+  grade, lower levels sink toward cloud shade, and sun_level=0
+  collapses to the old lamp lerp so night is identical. Mood rooms
+  keep their own path: mood blend then `light_level` lerps
+  ambient→warm-white by level/12 (the ONLY lamp lighting — the old
+  analytic lamp pools are gone; `lamp_count` is pinned 0), then neighbor
   deemphasis (strength desat/dim/blur/alpha) LAST so dimmed rooms dim
   their lamps too. strength=0 is TRUE identity (sat_mix base is 1.0 —
   materials now persist at strength 0 for lighting, so any residual
@@ -928,11 +938,11 @@ bullets below.
   carpets take their brightest covered cell), and block/furniture a
   level ShaderMaterial — `_level_material(room, lvl)` shares the
   room's light config plus `light_level`, which the shader lerps
-  ambient→warm-white by level/8. Levels come from ONE world-space
+  ambient→warm-white by level/12. Levels come from ONE world-space
   light field `_world_light_field` (world-cell coords =
   `room.cell_origin + local`, cached + `_light_field_dirty` flag):
   BFS flood from every lamp cell in every registered room, seeded at
-  energy*8 (luxury 8 … candle 3), each orthogonal step costs 1,
+  energy*12 (luxury 12 … candle 5), each orthogonal step costs 1,
   entering a solid-occupied cell costs +1 (soft occlusion — walls
   shadow but light seeps through), and each height unit of floor
   elevation difference costs +1 (vertical degradation; height =
@@ -941,6 +951,16 @@ bullets below.
   world-space, light PROPAGATES BETWEEN ROOMS through open edges —
   a doorway-adjacent lamp lights the neighbor room's cells; cells
   with no owning room or outside every room's bounds stop the flood.
+  After the BFS, a SUN+CLOUD overlay runs when `_sun_level > 0`:
+  every OUTDOOR room cell (`_sun_cells`) gets
+  `max(lamp_level, min(sun_level, cloud_cap))` — lamps punch through
+  clouds, interiors never see the sun. `_cloud_caps`
+  {world cell → cap} rebuilds on a 0.4s `_process` tick via
+  `_cloud_cap_at`: two deterministic value-noise layers (big ~7-cell
+  blobs capping toward 8 with a natural 9-11 ring, small ~2-cell
+  dots capping toward 10), coverage-scaled so morning brings sparse
+  light shadows deepening by midday; `/clouds [on|off]` toggles
+  `clouds_enabled` and `refresh_clouds()` forces a tick.
   Recomputed lazily on `_apply_light_levels`/`material_for_cell`
   whenever `_light_field_dirty` (set by `_on_room_content_changed`,
   `forget_room`, building-room switch). Level 0 keeps the room
@@ -962,7 +982,8 @@ bullets below.
   `day_night_cycles`) that advances `time_hours` (full day =
   `cycle_seconds`, default 1200s) and a random-walk `weather`
   (CLEAR/CLOUDY/RAIN/STORM). Each frame it interpolates the sky grade
-  through GRADE_KEYS (night→dawn→day→dusk), applies WEATHER_GRADE
+  through GRADE_KEYS (night→dawn→day→dusk — day keys are a near-white
+  warm/cool arc, not flat white), applies WEATHER_GRADE
   dim/desat, and pushes the result into room materials via
   `RoomVisuals.set_sky_grade`; WeatherFX (CanvasLayer 1 rain, layer 3
   lightning flash) renders pooled rain streaks + storm flashes. Gameplay scales read

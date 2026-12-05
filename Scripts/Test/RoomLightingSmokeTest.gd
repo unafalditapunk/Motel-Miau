@@ -104,8 +104,11 @@ func _run_checks() -> void:
 	if mat != null:
 		_expect(is_equal_approx(float(mat.get_shader_parameter(&"mood_active")), 1.0),
 			"dark room mood_active should be 1")
-		_expect(is_equal_approx(float(mat.get_shader_parameter(&"sky_grade")), 0.0),
-			"dark room should not follow the sky grade")
+		# Dark rooms keep mood_active but also read the sky grade —
+		# the shader blends mood→sky by the grade's luminance so
+		# daylight reaches interiors while night stays pure mood.
+		_expect(is_equal_approx(float(mat.get_shader_parameter(&"sky_grade")), 1.0),
+			"dark room sky_grade should be 1 (daylight driver)")
 		# (lamp pools were removed — light levels are the only lamp
 		# lighting; mood_tint check below covers the ambient side)
 		var tint := mat.get_shader_parameter(&"mood_tint") as Color
@@ -121,26 +124,26 @@ func _run_checks() -> void:
 			_expect(is_equal_approx(float(lamp_mat.get_shader_parameter(&"mood_active")), 0.0)
 				and is_equal_approx(float(lamp_mat.get_shader_parameter(&"sky_grade")), 0.0),
 				"emissive material should have all lighting uniforms off")
-	# Block light levels: the lamp's cell reaches 8, orthogonal
-	# neighbors 7 — per-level materials exist on the room's visuals.
+	# Block light levels: the lamp's cell reaches 12, orthogonal
+	# neighbors 11 — per-level materials exist on the room's visuals.
 	var level_mats: Dictionary = _world.visuals._level_mats.get(_room, {})
-	_expect(level_mats.has(8),
-		"lamp's own cell should produce a level-8 material, got %s" % str(level_mats.keys()))
-	_expect(level_mats.has(7),
-		"cells surrounding the lamp should produce a level-7 material, got %s" % str(level_mats.keys()))
-	if level_mats.has(7):
-		var lmat7: ShaderMaterial = level_mats[7]
-		_expect(is_equal_approx(float(lmat7.get_shader_parameter(&"light_level")), 7.0),
-			"level-7 material should carry light_level=7")
+	_expect(level_mats.has(12),
+		"lamp's own cell should produce a level-12 material, got %s" % str(level_mats.keys()))
+	_expect(level_mats.has(11),
+		"cells surrounding the lamp should produce a level-11 material, got %s" % str(level_mats.keys()))
+	if level_mats.has(11):
+		var lmat11: ShaderMaterial = level_mats[11]
+		_expect(is_equal_approx(float(lmat11.get_shader_parameter(&"light_level")), 11.0),
+			"level-11 material should carry light_level=11")
 	# Soft occlusion: a solid furniture piece east of the lamp costs
-	# +1 propagation — cell (5,3) drops from 6 to 5.
+	# +1 propagation — cell (5,3) drops from 10 to 9.
 	var aidbox := catalog.get_definition(&"aidbox")
 	_expect(aidbox != null, "aidbox definition missing")
 	if aidbox != null and _room.block_layer != null:
 		var before: int = int((_world.visuals._world_light_field as Dictionary).get(Vector2i(5, 3), -1))
 		_room.block_layer.place_furniture(aidbox, Vector2i(4, 3), 0.0, 0)
 		var after: int = int((_world.visuals._world_light_field as Dictionary).get(Vector2i(5, 3), -1))
-		_expect(before == 6 and after == 5,
+		_expect(before == 10 and after == 9,
 			"solid cell should cost +1 light level: (5,3) was %d, now %d" % [before, after])
 	# set_sky_grade pushes grade + camera uniforms onto materials.
 	var top := Color(0.2, 0.2, 0.35)
@@ -163,6 +166,25 @@ func _run_checks() -> void:
 			"outdoor room sky_grade should be 1")
 		_expect(is_equal_approx(float(mat.get_shader_parameter(&"mood_active")), 0.0),
 			"outdoor room mood_active should be 0")
+	# Sun overlay: sun_level=12 gives every outdoor cell a base level;
+	# cloud caps (cover=1.0) then pull some cells below 12. Lamps keep
+	# their levels via max, so only non-lamp cells show pure sun math.
+	_world.visuals.set_sky_grade(top, Color(0.3, 0.3, 0.5), 720.0,
+		Vector2(100, 200), 2.0, 12, 1.0)
+	_world.visuals._update_cloud_field()
+	var field: Dictionary = _world.visuals._world_light_field
+	var lit_cells := 0
+	var capped_cells := 0
+	for coord in _room.cells.keys():
+		var lvl := int(field.get(_room.cell_origin + coord, 0))
+		if lvl > 0:
+			lit_cells += 1
+		if lvl > 0 and lvl < 12:
+			capped_cells += 1
+	_expect(lit_cells == _room.cells.size(),
+		"every outdoor cell should carry a sun level, got %d/%d" % [lit_cells, _room.cells.size()])
+	_expect(capped_cells > 0,
+		"cloud shadows should cap some cells below 12, got %d" % capped_cells)
 	# Back to outdoor spec for cleanliness.
 	spec.light_type = FloorRoomSpec.LightType.OUTDOOR
 

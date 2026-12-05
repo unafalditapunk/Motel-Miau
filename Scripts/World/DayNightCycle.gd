@@ -54,15 +54,16 @@ const GRADE_KEYS := [
 	{"h": 0.0, "top": Color(0.20, 0.22, 0.40), "bottom": Color(0.32, 0.34, 0.56)},
 	{"h": 4.5, "top": Color(0.24, 0.26, 0.46), "bottom": Color(0.38, 0.40, 0.60)},
 	{"h": 6.0, "top": Color(0.58, 0.42, 0.66), "bottom": Color(1.18, 0.72, 0.50)},
-	# Daylight keys are PURE WHITE: outdoor rooms must render
-	# pixel-identical to always-bright building rooms (no material
-	# at all) — any tint or gradient here reads as "too dark".
-	# All color lives in dawn/dusk/night; grade_vibrance (pushed
-	# per-frame) is exactly 1.0 at luma 1.0 so sprites aren't
-	# re-saturated away from building-room parity either.
-	{"h": 7.5, "top": Color(1, 1, 1), "bottom": Color(1, 1, 1)},
-	{"h": 12.0, "top": Color(1, 1, 1), "bottom": Color(1, 1, 1)},
-	{"h": 16.5, "top": Color(1, 1, 1), "bottom": Color(1, 1, 1)},
+	# Daylight keys stay near-white (luma ≈ 1.0) so outdoor rooms
+	# keep parity with always-bright building rooms — but they carry
+	# a hue arc for variation: cool morning light, near-neutral noon,
+	# golden afternoon. The gradient runs top(cool/sky)→bottom(warm
+	# ground), mirroring how the night keys darken toward the top.
+	# grade_vibrance (pushed per-frame) gets a small daylight floor
+	# so day sprites pop instead of reading flat.
+	{"h": 7.5, "top": Color(0.93, 0.95, 1.12), "bottom": Color(1.08, 1.0, 0.88)},
+	{"h": 12.0, "top": Color(1.0, 1.0, 1.04), "bottom": Color(1.08, 1.02, 0.90)},
+	{"h": 16.5, "top": Color(1.02, 0.95, 0.82), "bottom": Color(1.18, 1.0, 0.74)},
 	{"h": 18.5, "top": Color(0.62, 0.44, 0.70), "bottom": Color(1.12, 0.66, 0.46)},
 	{"h": 20.0, "top": Color(0.38, 0.32, 0.56), "bottom": Color(0.62, 0.46, 0.68)},
 	{"h": 22.0, "top": Color(0.22, 0.24, 0.42), "bottom": Color(0.34, 0.36, 0.56)},
@@ -249,9 +250,10 @@ func _apply_visuals() -> void:
 	var bottom := _desaturate(_grade_at(time_hours, false) * dim, desat)
 	# The sky grade lives in each room's deemphasis ShaderMaterial
 	# (NeighborDeemphasis shader): outdoor rooms multiply their sprites
-	# by it per pixel, cozy/dark rooms ignore it for their mood tint,
-	# building rooms carry no material at all. Camera uniforms ride
-	# along for the lamp-pool world unprojection.
+	# by it per pixel; cozy/dark rooms blend their mood tint toward it
+	# as the grade brightens (daylight reaches interiors); building
+	# rooms carry no material at all. Camera uniforms ride along for
+	# future per-pixel world effects.
 	if _room_world == null or not is_instance_valid(_room_world):
 		_room_world = get_tree().get_first_node_in_group(&"room_worlds") \
 			as RoomWorld
@@ -262,7 +264,8 @@ func _apply_visuals() -> void:
 		_room_world.visuals.set_sky_grade(top, bottom,
 			float(get_viewport().size.y),
 			_world_camera.global_position if _world_camera != null else Vector2.ZERO,
-			_world_camera.zoom.x if _world_camera != null else 1.0)
+			_world_camera.zoom.x if _world_camera != null else 1.0,
+			_sun_level(), _cloud_cover())
 	_sync_player_materials()
 	if _weather_fx != null:
 		_weather_fx.set_weather(float(grade["rain"]), weather == Weather.STORM)
@@ -287,6 +290,26 @@ func _sync_player_materials() -> void:
 				mat = p.room.deemphasis_material
 		if p.visual.material != mat:
 			p.visual.material = mat
+
+## Sun level 0-12: the daylight ramp — 0 at night, climbs slowly
+## through the morning (full ~11h), holds through midday, fades by
+## ~8pm. RoomVisuals turns it into per-cell light levels outdoors.
+func _sun_level() -> int:
+	var h := time_hours
+	var day := smoothstep(6.0, 11.0, h) * (1.0 - smoothstep(16.5, 20.0, h))
+	return int(round(day * float(RoomVisuals.MAX_LIGHT_LEVEL)))
+
+## Cloud-shadow coverage 0-1: same daylight ramp scaled per weather
+## — clear skies get the full drifting pattern, storms already dim
+## everything so they need less.
+const WEATHER_CLOUD := {
+	Weather.CLEAR: 1.0, Weather.CLOUDY: 0.7,
+	Weather.RAIN: 0.4, Weather.STORM: 0.2,
+}
+func _cloud_cover() -> float:
+	var h := time_hours
+	var day := smoothstep(6.0, 11.0, h) * (1.0 - smoothstep(16.5, 20.0, h))
+	return day * float(WEATHER_CLOUD[weather])
 
 ## Interpolated grade color at time_hours — top (horizon) or bottom.
 func _grade_at(hour: float, is_top: bool) -> Color:

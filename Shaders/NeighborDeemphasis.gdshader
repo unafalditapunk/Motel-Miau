@@ -34,11 +34,17 @@ uniform vec4 grade_bottom : source_color = vec4(1.0);
 uniform float grade_vibrance : hint_range(0.5, 2.0) = 1.0;
 uniform float screen_height_px = 1080.0;
 // Static block-light level baked per sprite by RoomVisuals: sprites
-// near a lamp get their own material with light_level 1-8, which
-// lerps the ambient multiplier toward warm white (8 = clear sprite,
+// near a lamp get their own material with light_level 1-12, which
+// lerps the ambient multiplier toward warm white (12 = clear sprite,
 // 0 = pure ambient). The lamp sprite itself uses a fully exempt
 // material instead.
-uniform float light_level : hint_range(0.0, 8.0) = 0.0;
+uniform float light_level : hint_range(0.0, 12.0) = 0.0;
+// Sun level pushed per-frame by DayNightCycle (0 at night, ramps
+// to 12 through the morning, fades at dusk). For sky rooms it sets
+// how far the level→color lerp reaches: lit = sunlit sky grade,
+// shade = cloud-shadowed sky. At 0 the formula collapses to the
+// old ambient→warm-white lamp lerp, so night is unchanged.
+uniform float sun_level = 0.0;
 // Camera unprojection uniforms — kept for future per-pixel world
 // effects; the old analytic lamp pools were removed (block-light
 // levels replaced them).
@@ -80,18 +86,37 @@ void fragment() {
 	// Room lighting: the ambient multiplier is mood tint (interiors)
 	// or the day/night sky gradient at this pixel's screen-Y, then
 	// lerped toward warm white by this sprite's static light level.
-	vec3 ambient = vec3(1.0);
-	bool sky = false;
-	if (mood_active > 0.5) {
-		ambient = mood_tint.rgb;
-	} else if (sky_grade > 0.5) {
-		sky = true;
+	// Interiors ALSO read the sky grade: the mood tint holds at
+	// night/dawn/dusk (dim grades → day factor 0) but blends toward
+	// the sky as it brightens, like sunlight through windows.
+	vec3 sky_amb = vec3(1.0);
+	bool has_sky = sky_grade > 0.5;
+	if (has_sky) {
 		float sy = clamp(frag_screen_px.y / max(screen_height_px, 1.0), 0.0, 1.0);
-		ambient = mix(grade_top.rgb, grade_bottom.rgb, sy);
+		sky_amb = mix(grade_top.rgb, grade_bottom.rgb, sy);
 	}
-	ambient = mix(ambient, vec3(1.0, 0.96, 0.85), clamp(light_level * 0.125, 0.0, 1.0));
+	bool mood = mood_active > 0.5;
+	vec3 ambient = vec3(1.0);
+	if (mood) {
+		float sky_luma = dot(sky_amb, vec3(0.299, 0.587, 0.114));
+		float day = smoothstep(0.45, 0.9, sky_luma);
+		ambient = mix(mood_tint.rgb, sky_amb, day * 0.65);
+		ambient = mix(ambient, vec3(1.0, 0.96, 0.85), clamp(light_level / 12.0, 0.0, 1.0));
+	} else if (has_sky) {
+		// Sun-as-light: level 12 renders the full sky grade, lower
+		// levels sink toward cloud shade — this is what lets cloud
+		// shadows go BELOW the bright day ambient. sun_level=0
+		// (night) makes lit=warm-white and shade=sky_amb, identical
+		// to the old lamp lerp.
+		float sun_f = clamp(sun_level / 12.0, 0.0, 1.0);
+		vec3 lit = mix(vec3(1.0, 0.96, 0.85), sky_amb, sun_f);
+		vec3 shade = mix(sky_amb, sky_amb * vec3(0.32, 0.37, 0.5), sun_f);
+		ambient = mix(shade, lit, clamp(light_level / 12.0, 0.0, 1.0));
+	} else {
+		ambient = mix(vec3(1.0), vec3(1.0, 0.96, 0.85), clamp(light_level / 12.0, 0.0, 1.0));
+	}
 	color.rgb *= ambient;
-	if (sky) {
+	if (has_sky && !mood) {
 		float gl = dot(color.rgb, vec3(0.299, 0.587, 0.114));
 		color.rgb = mix(vec3(gl), color.rgb, grade_vibrance);
 	}

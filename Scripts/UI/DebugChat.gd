@@ -133,7 +133,7 @@ func _run_command(text: String) -> String:
 	var command := parts[0].to_lower()
 	match command:
 		"/help":
-			return "Commands: /setlevel <1-5>, /summon <enemy>, /give <item> [count], /time [set <phase|hour>], /weather <clear|cloudy|rain|storm>, /help"
+			return "Commands: /setlevel <1-5>, /summon <enemy>, /give <item> [count], /time [set <phase|hour>], /weather <clear|cloudy|rain|storm>, /clouds [on|off], /help"
 		"/setlevel":
 			return _cmd_setlevel(parts)
 		"/summon":
@@ -144,6 +144,8 @@ func _run_command(text: String) -> String:
 			return _cmd_time(parts)
 		"/weather":
 			return _cmd_weather(parts)
+		"/clouds":
+			return _cmd_clouds(parts)
 		_:
 			return "!Unknown command: %s" % text
 
@@ -258,6 +260,25 @@ func _cmd_weather(parts: Array) -> String:
 		return "!Unknown weather '%s' — clear, cloudy, rain, or storm." % parts[1]
 	cycle.set_weather(index)
 	return "Weather set to %s." % names[index]
+
+## /clouds [on|off] — toggles the drifting cloud-shadow light
+## levels on RoomVisuals (bare /clouds flips the current state).
+func _cmd_clouds(parts: Array) -> String:
+	var world := get_tree().get_first_node_in_group(&"room_worlds") as RoomWorld
+	if world == null or world.visuals == null:
+		return "!No room world found."
+	var visuals := world.visuals
+	if parts.size() > 1:
+		match parts[1].to_lower():
+			"on": visuals.clouds_enabled = true
+			"off": visuals.clouds_enabled = false
+			_: return "!Usage: /clouds [on|off]"
+	else:
+		visuals.clouds_enabled = not visuals.clouds_enabled
+	# Force an immediate field refresh instead of waiting for the
+	# next cloud tick.
+	visuals.refresh_clouds()
+	return "Cloud shadows %s." % ("on" if visuals.clouds_enabled else "off")
 
 ## Chat name -> EnemyCatalog id. Catalog ids pass through directly;
 ## "slime" and "baby_blue_slime" are aliases for the blue slime.

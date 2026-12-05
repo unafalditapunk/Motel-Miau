@@ -71,9 +71,14 @@ func _test_enemy_room_visuals() -> void:
 	_expect(enemy.visible == revealed,
 		"enemy visible=%s but its room revealed=%s" % [enemy.visible, revealed])
 	var room := enemy.room
-	var expected: Material = room.deemphasis_material if room != null else null
+	# The enemy's material comes from material_for_cell — the level
+	# system means it may be a per-level material (sun/cloud/lamp),
+	# not necessarily the flat room material.
+	var expected: Material = null
+	if room != null:
+		expected = visuals.material_for_cell(room, enemy.world_cell - room.cell_origin)
 	_expect(enemy.room_deemphasis_material == expected,
-		"enemy deemphasis material doesn't match its room's")
+		"enemy deemphasis material doesn't match its cell's light level")
 	_expect(enemy.room_deemphasis_material != null,
 		"enemy in a deemphasized room lacks the room shader")
 

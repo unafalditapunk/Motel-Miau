@@ -18,7 +18,7 @@ const ROOM_MOOD := {
 	FloorRoomSpec.LightType.DARK: Color(0.08, 0.07, 0.12),
 }
 ## Lamp furniture → light emitter: energy seeds the BFS level
-## (round(energy*8): luxury 8 … candle 3). radius/color are legacy
+## (round(energy*12): luxury 12 … candle 5). radius/color are legacy
 ## pool fields, no longer read by the level system.
 const LAMP_DEFS := {
 	&"luxury_lamp": {"color": Color(1.0, 0.72, 0.38), "radius": 150.0, "energy": 1.0},
@@ -26,19 +26,32 @@ const LAMP_DEFS := {
 	&"broken_lamp": {"color": Color(1.0, 0.55, 0.28), "radius": 85.0, "energy": 0.5},
 	&"broken_candle_lamp": {"color": Color(1.0, 0.5, 0.22), "radius": 62.0, "energy": 0.38},
 }
-const MAX_LIGHT_LEVEL := 8
+const MAX_LIGHT_LEVEL := 12
 const LIGHT_DIRS: Array[Vector2i] = [Vector2i(1, 0), Vector2i(-1, 0),
 	Vector2i(0, 1), Vector2i(0, -1)]
 
 var _room_world: RoomWorld
 var _floor_manager: FloorManager
 var _room_materials: Dictionary = {}
+## Sun/cloud state pushed by DayNightCycle.set_sky_grade: the sun's
+## peak level (0-12, day ramp) and cloud coverage (0-1, weather
+## scaled). clouds_enabled is the /clouds debug override.
+var _sun_level := 0
+var _cloud_cover := 0.0
+var clouds_enabled := true
+## World cells owned by OUTDOOR rooms — the only cells the sun and
+## cloud shadows apply to. Rebuilt inside _compute_world_light_field.
+var _sun_cells: Array[Vector2i] = []
+## {world cell -> cloud cap level} for cells under a cloud; rebuilt
+## on a slow tick while the sun is up so shadows drift.
+var _cloud_caps: Dictionary = {}
+var _cloud_acc := 0.0
 ## room -> lighting-exempt material for lamp sprites: same shader and
 ## synced deemphasis strength, but lighting uniforms stay at defaults
 ## (identity) so lamps look normal at night/in weather.
 var _emissive_mats: Dictionary = {}
 ## room -> {light level int -> ShaderMaterial}: sprites near a lamp
-## get the level material matching their cell's distance (8 = clear,
+## get the level material matching their cell's distance (12 = clear,
 ## fading toward the room ambient). Level 0 keeps the room material.
 var _level_mats: Dictionary = {}
 ## World-space light field shared by ALL rooms of this RoomWorld:
@@ -223,8 +236,11 @@ func _configure_room_mat(mat: ShaderMaterial, room: Room) -> void:
 ## the shader's analytic pools were removed entirely.
 func _push_light_config(mat: ShaderMaterial, room: Room) -> void:
 	var light_type := _room_light_type(room)
-	mat.set_shader_parameter(&"sky_grade",
-		1.0 if light_type == FloorRoomSpec.LightType.OUTDOOR else 0.0)
+	# sky_grade gates the sky-gradient read for EVERY material'd room:
+	# outdoor rooms use it as their ambient directly; cozy/dark rooms
+	# blend their mood tint toward it as the grade brightens (day
+	# factor in the shader). Building rooms never reach this code.
+	mat.set_shader_parameter(&"sky_grade", 1.0)
 	var mood: Color = ROOM_MOOD.get(light_type, Color(1, 1, 1, 1))
 	var has_mood := ROOM_MOOD.has(light_type)
 	mat.set_shader_parameter(&"mood_active", 1.0 if has_mood else 0.0)
@@ -248,12 +264,21 @@ func _on_room_content_changed() -> void:
 ## plus the camera transform every frame — outdoor rooms multiply
 ## their sprites by it per pixel; mood rooms ignore it.
 func set_sky_grade(top: Color, bottom: Color, screen_height_px: float,
-		cam_center: Vector2, cam_zoom: float) -> void:
-	# Vibrance fades out as the grade brightens: full color lift in
-	# the dark, exactly 1.0 at daylight so outdoor sprites match the
-	# always-bright building rooms (which carry no material at all).
+		cam_center: Vector2, cam_zoom: float, sun_level := 0, cloud_cover := 0.0) -> void:
+	# The sun level feeds the light field's outdoor overlay — an int
+	# step only happens ~12×/day, so refreshing sprites on change is
+	# cheap and keeps dawn/dusk ramps smooth.
+	if sun_level != _sun_level:
+		_sun_level = sun_level
+		_light_field_dirty = true
+		_reapply_all_light_levels()
+	_cloud_cover = cloud_cover if clouds_enabled else 0.0
+	# Vibrance: a small daylight floor keeps clear-day sprites from
+	# reading flat, rising toward 1.3 as the grade darkens so night
+	# colors stay rich. Building rooms carry no material — the ~5%
+	# day boost only affects outdoors, which is the intent.
 	var avg_luma := (top.get_luminance() + bottom.get_luminance()) * 0.5
-	var vibrance := clampf(1.0 + (1.0 - avg_luma) * 0.35, 1.0, 1.3)
+	var vibrance := clampf(1.05 + (1.0 - avg_luma) * 0.35, 1.0, 1.3)
 	var mats: Array = _room_materials.values()
 	for levels in _level_mats.values():
 		mats.append_array(levels.values())
@@ -265,6 +290,7 @@ func set_sky_grade(top: Color, bottom: Color, screen_height_px: float,
 			mat.set_shader_parameter(&"screen_height_px", screen_height_px)
 			mat.set_shader_parameter(&"cam_center", cam_center)
 			mat.set_shader_parameter(&"cam_zoom", cam_zoom)
+			mat.set_shader_parameter(&"sun_level", float(_sun_level))
 
 ## Per-room material for lamp sprites: identical deemphasis shader,
 ## but sky_grade/mood/lamp uniforms stay at defaults so the sprite is
@@ -306,7 +332,7 @@ func _apply_lamp_emissive(room: Room) -> void:
 ## Lazily creates the ShaderMaterial for one light level in a room.
 ## Same shader + deemphasis params + the room's light config, plus
 ## light_level — the shader lerps ambient toward warm white by
-## level/8, so 7 is "almost clear" and 8 is fully lit.
+## level/12, so 11 is "almost clear" and 12 is fully lit.
 func _level_material(room: Room, level: int) -> ShaderMaterial:
 	var levels: Dictionary = _level_mats.get(room, {})
 	var mat: ShaderMaterial = levels.get(level)
@@ -327,7 +353,7 @@ func _level_material(room: Room, level: int) -> ShaderMaterial:
 
 ## Recomputes the shared world light field when dirty: every lamp
 ## cell (world coords) seeds at its energy-derived max level
-## (luxury 8 … candle 3), then BFS expands orthogonally across ALL
+## (luxury 12 … candle 5), then BFS expands orthogonally across ALL
 ## registered rooms — each step costs 1, entering a solid-occupied
 ## cell costs +1 (soft occlusion), and each height unit of floor
 ## elevation difference costs +1 (vertical degradation). Light flows
@@ -341,12 +367,17 @@ func _compute_world_light_field() -> Dictionary:
 	# world_cell -> {"room": Room, "local": Vector2i}
 	var info := {}
 	var seeds: Array = []
+	_sun_cells.clear()
 	for room in _room_world.registry.get_rooms():
 		if room == null or room.grid == null:
 			continue
+		var is_outdoor := _room_light_type(room) == FloorRoomSpec.LightType.OUTDOOR
 		for coord in room.cells.keys():
 			var local := coord as Vector2i
-			info[room.cell_origin + local] = {"room": room, "local": local}
+			var wc := room.cell_origin + local
+			info[wc] = {"room": room, "local": local}
+			if is_outdoor:
+				_sun_cells.append(wc)
 		if room.block_layer == null:
 			continue
 		for block in room.block_layer.blocks:
@@ -357,8 +388,6 @@ func _compute_world_light_field() -> Dictionary:
 				1, MAX_LIGHT_LEVEL)
 			for cell in block.occupied_cells():
 				seeds.append([room.cell_origin + cell, lvl])
-	if seeds.is_empty():
-		return {}
 	var levels := {}
 	var queue: Array[Vector2i] = []
 	for emit in seeds:
@@ -386,8 +415,100 @@ func _compute_world_light_field() -> Dictionary:
 				continue
 			levels[next] = nl
 			queue.append(next)
+	# Sun + cloud overlay (day only): every OUTDOOR cell gets the sun's
+	# level capped by its cloud shadow; lamp light still wins via max —
+	# a lamp under a cloud keeps its pool. Interiors never see the sun.
+	if _sun_level > 0:
+		for wc in _sun_cells:
+			var cap := int(_cloud_caps.get(wc, MAX_LIGHT_LEVEL))
+			var eff := mini(_sun_level, cap)
+			if eff > int(levels.get(wc, 0)):
+				levels[wc] = eff
 	_world_light_field = levels
 	return levels
+
+# ------------------------------------------------------------------
+# Cloud shadows
+# ------------------------------------------------------------------
+
+## Slow tick: rebuild the drifting cloud caps while the sun is up,
+## then refresh every material'd room when the pattern actually
+## changed (integer levels mean most ticks are no-ops).
+## Debug/chat (/clouds): force the next _process tick to rebuild
+## cloud caps immediately instead of waiting out the accumulator.
+func refresh_clouds() -> void:
+	_cloud_acc = 999.0
+
+func _process(delta: float) -> void:
+	_cloud_acc += delta
+	if _cloud_acc < 0.4:
+		return
+	_cloud_acc = 0.0
+	_update_cloud_field()
+
+func _update_cloud_field() -> void:
+	var want := _sun_level > 0 and _cloud_cover > 0.02 and clouds_enabled
+	if not want:
+		if not _cloud_caps.is_empty():
+			_cloud_caps.clear()
+			_light_field_dirty = true
+			_reapply_all_light_levels()
+		return
+	var caps := {}
+	var t := Time.get_ticks_msec() / 1000.0
+	for wc in _sun_cells:
+		var cap := _cloud_cap_at(wc, t)
+		if cap < MAX_LIGHT_LEVEL:
+			caps[wc] = cap
+	if caps != _cloud_caps:
+		_cloud_caps = caps
+		_light_field_dirty = true
+		_reapply_all_light_levels()
+
+## Re-push light levels onto every room that carries materials —
+## cloud drift changes cell levels continuously, so sprites must
+## re-resolve their level materials on each pattern update.
+func _reapply_all_light_levels() -> void:
+	for room in _room_materials.keys():
+		if is_instance_valid(room):
+			_apply_light_levels(room)
+
+## Cloud shadow level for one world cell: 12 = open sky, lower =
+## shaded. Two noise layers — big sparse blobs drop cells toward 6
+## (deep shade with a natural ring from the smooth mask), many tiny
+## dots drop toward 9 (lighter shade). Coverage scales the
+## noise threshold so morning brings sparse light shadows that
+## deepen to full pattern by midday.
+func _cloud_cap_at(wc: Vector2i, t: float) -> int:
+	var cover := _cloud_cover
+	var lo := 1.0 - cover
+	# Medium clouds: ~7-cell blobs drifting very slowly, deep shade.
+	var p1 := Vector2(wc) * 0.15 + Vector2(t * 0.5, t * 0.2)
+	var m1 := smoothstep(0.52 + lo * 0.25, 0.68 + lo * 0.25, _vnoise(p1))
+	var cap := MAX_LIGHT_LEVEL
+	if m1 > 0.001:
+		cap = int(round(lerpf(float(MAX_LIGHT_LEVEL), 6.0, m1)))
+	# Small clouds: ~2-cell dots, denser, also slow — lighter shade.
+	var p2 := Vector2(wc) * 0.55 + Vector2(t * 0.8 + 40.0, t * 0.33)
+	var m2 := smoothstep(0.5 + lo * 0.25, 0.64 + lo * 0.25, _vnoise(p2))
+	if m2 > 0.001:
+		cap = mini(cap, int(round(lerpf(float(MAX_LIGHT_LEVEL), 9.0, m2))))
+	return cap
+
+## 2D value noise, deterministic per position — clouds are a pure
+## function of world cell + time, so every client sees the same sky.
+func _vnoise(p: Vector2) -> float:
+	var i := Vector2i(floori(p.x), floori(p.y))
+	var f := p - Vector2(i)
+	var u := f * f * (Vector2(3.0, 3.0) - f * 2.0)
+	var a := _hash2(i.x, i.y)
+	var b := _hash2(i.x + 1, i.y)
+	var c := _hash2(i.x, i.y + 1)
+	var d := _hash2(i.x + 1, i.y + 1)
+	return lerpf(lerpf(a, b, u.x), lerpf(c, d, u.x), u.y)
+
+func _hash2(x: int, y: int) -> float:
+	return fposmod(sin(float(x) * 12.9898 + float(y) * 78.233) * 43758.5453, 1.0)
 
 func _ensure_world_light_field() -> void:
 	if _light_field_dirty:
