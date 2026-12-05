@@ -38,38 +38,6 @@ class AbilitySlotButton extends Button:
 			return ui._slot_tooltip_node(ability_id)
 		return null
 
-## Roster HP bar: chunked pixel-art fill — dark frame, recessed
-## track, and discrete lit segments with a light top edge, colored
-## green->red by remaining fraction. `fraction` queues a redraw.
-class PixelHpBar extends Control:
-	## Fixed subdivision count — segments widen/narrow with the bar
-	## instead of multiplying at higher zoom.
-	const SEGMENTS := 10
-	const GAP := 1.0
-	var fraction := 1.0:
-		set(v):
-			fraction = clampf(v, 0.0, 1.0)
-			queue_redraw()
-
-	func _draw() -> void:
-		if size.x < 3.0 or size.y < 3.0:
-			return
-		draw_rect(Rect2(Vector2.ZERO, size), Color(0.03, 0.03, 0.05))
-		var inner := Rect2(1.0, 1.0, size.x - 2.0, size.y - 2.0)
-		draw_rect(inner, Color(0.10, 0.09, 0.12))
-		var fill_col := Color(0.35, 0.9, 0.35).lerp(
-			Color(0.9, 0.25, 0.2), 1.0 - fraction)
-		var highlight := fill_col.lightened(0.4)
-		var seg_w := (inner.size.x - GAP * (SEGMENTS - 1)) / SEGMENTS
-		var lit := int(round(fraction * float(SEGMENTS)))
-		for i in SEGMENTS:
-			if i >= lit:
-				break
-			var sx := inner.position.x + float(i) * (seg_w + GAP)
-			draw_rect(Rect2(sx, inner.position.y, seg_w, inner.size.y),
-				fill_col)
-			draw_rect(Rect2(sx, inner.position.y, seg_w, 1.0), highlight)
-
 const RESULT_SECONDS := 1.4
 ## Battle toolbar: Assets/UI/Sprites/toolbar/toolbar.png is a
 ## 576x64 strip of NINE identical 64px slot cells. Each cell renders
@@ -114,11 +82,8 @@ const HG_SIZE := 88.0
 ## per frame and cropping would jitter the sprite.
 const HG_RESET_DIR := "res://Assets/UI/Sprites/hourglass/animations/Resetting/"
 const HG_RESET_FPS := 24.0
-## Edgy number sprites (48x48) for the corner-widget readouts: HP
-## percent over the orb, seconds-left over the hourglass.
-const EDGY_DIR := "res://Assets/UI/Sprites/edgy numbers/"
-const EDGY_DIGIT_SIZE := 26.0
-const EDGY_ROW_GAP := 6.0
+## Corner-widget digit tints (the glyph rows themselves are built by
+## EdgyDigits, shared by the orb and the hourglass).
 const ORB_DIGIT_TINT := Color(0.80, 0.28, 0.22)
 const HG_DIGIT_TINT := Color(0.85, 0.66, 0.40)
 ## "Leave Combat" break clips: a skeleton hand smashes each widget.
@@ -344,7 +309,7 @@ func _build() -> void:
 	PixelUi.style_label(_orb_hp, PixelUi.TEXT_COLOR, 10, true)
 	_orb_hp.visible = false
 	_orb.add_child(_orb_hp)
-	_orb_digits = _make_digit_row()
+	_orb_digits = EdgyDigits.make_row()
 	_orb.add_child(_orb_digits)
 
 	# ------------------------------------------------------------------
@@ -392,7 +357,7 @@ func _build() -> void:
 	PixelUi.style_label(_hg_time, PixelUi.TEXT_COLOR, 10, true)
 	_hg_time.visible = false
 	_hg.add_child(_hg_time)
-	_hg_digits = _make_digit_row()
+	_hg_digits = EdgyDigits.make_row()
 	_hg.add_child(_hg_digits)
 
 	_result = Label.new()
@@ -510,10 +475,10 @@ func _set_orb(hp: int, max_hp: int) -> void:
 	_orb_hp_max = maxi(max_hp, 1)
 	if _orb_show_percent:
 		var pct := int(round(ratio * 100.0))
-		_set_digit_row(_orb_digits, str(pct), "sign_per_cent",
+		EdgyDigits.set_row(_orb_digits, str(pct), "sign_per_cent",
 			ORB_DIGIT_TINT)
 	else:
-		_set_digit_row(_orb_digits, str(hp), "", ORB_DIGIT_TINT)
+		EdgyDigits.set_row(_orb_digits, str(hp), "", ORB_DIGIT_TINT)
 
 ## Clicking the orb flips its digit readout between raw HP and
 ## HP percent — same sprites, percent adds the % sign.
@@ -524,83 +489,6 @@ func _on_orb_gui_input(event: InputEvent) -> void:
 		return
 	_orb_show_percent = not _orb_show_percent
 	_set_orb(_orb_hp_val, _orb_hp_max)
-
-## Corner-widget digit row: a centered HBox of edgy-number sprites
-## parked just above the widget's top edge. Child of the widget so
-## it inherits visibility; rebuilt only when the text/sign changes.
-func _make_digit_row() -> HBoxContainer:
-	var row := HBoxContainer.new()
-	row.alignment = BoxContainer.ALIGNMENT_CENTER
-	row.add_theme_constant_override(&"separation", 0)
-	row.anchor_left = 0.0
-	row.anchor_right = 1.0
-	row.anchor_top = 0.0
-	row.anchor_bottom = 0.0
-	row.offset_top = -EDGY_DIGIT_SIZE - EDGY_ROW_GAP
-	row.offset_bottom = -EDGY_ROW_GAP
-	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	row.visible = false
-	return row
-
-static var _edgy_tex_cache: Dictionary = {}
-
-static func _edgy_texture(sprite: String) -> Texture2D:
-	if _edgy_tex_cache.has(sprite):
-		return _edgy_tex_cache[sprite]
-	var tex: Texture2D = null
-	var path := EDGY_DIR + sprite + ".png"
-	if ResourceLoader.exists(path):
-		tex = load(path) as Texture2D
-	_edgy_tex_cache[sprite] = tex
-	return tex
-
-func _edgy_tex_rect(sprite: String) -> TextureRect:
-	var rect := TextureRect.new()
-	rect.texture = _edgy_texture(sprite)
-	rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	rect.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	return rect
-
-## One glyph = dark shadow copy +2px down-right behind the tinted
-## sprite, so the digits stay readable over busy floors.
-func _edgy_rect(sprite: String, tint: Color) -> Control:
-	var holder := Control.new()
-	var side := EDGY_DIGIT_SIZE - 1.0
-	holder.custom_minimum_size = Vector2(side, side)
-	holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var shadow := _edgy_tex_rect(sprite)
-	shadow.modulate = Color(0.0, 0.0, 0.0, 0.65)
-	shadow.position = Vector2(2.0, 2.0)
-	shadow.size = Vector2(EDGY_DIGIT_SIZE, EDGY_DIGIT_SIZE)
-	holder.add_child(shadow)
-	var main := _edgy_tex_rect(sprite)
-	main.modulate = tint
-	main.size = Vector2(EDGY_DIGIT_SIZE, EDGY_DIGIT_SIZE)
-	holder.add_child(main)
-	return holder
-
-func _set_digit_row(row: HBoxContainer, text: String,
-		sign_sprite: String, tint: Color) -> void:
-	if row == null:
-		return
-	var sig := text + "|" + sign_sprite + "|" + str(tint)
-	if row.get_meta(&"sig", "") == sig:
-		return
-	row.set_meta(&"sig", sig)
-	for child in row.get_children():
-		row.remove_child(child)
-		child.queue_free()
-	if text == "" and sign_sprite == "":
-		row.visible = false
-		return
-	row.visible = true
-	for i in text.length():
-		var glyph := _edgy_rect("number_" + text[i], tint)
-		row.add_child(glyph)
-	if sign_sprite != "":
-		row.add_child(_edgy_rect(sign_sprite, tint))
 
 static var _skill_icon_cache: Dictionary = {}
 
@@ -1447,7 +1335,7 @@ func _update_hourglass(delta: float) -> void:
 				_hg_reset_textures.append(raw)
 			ri += 1
 		_hg_time.text = ""
-		_set_digit_row(_hg_digits, "", "", HG_DIGIT_TINT)
+		EdgyDigits.set_row(_hg_digits, "", "", HG_DIGIT_TINT)
 		if not _hg_reset_textures.is_empty():
 			_hg_tex.texture = _hg_reset_textures[0]
 			_hg_tex_b.visible = false
@@ -1475,7 +1363,7 @@ func _update_hourglass(delta: float) -> void:
 				# Enemy turns: play through, then hold the last frame.
 				if f >= _hg_reset_textures.size() - 1:
 					_hg_time.text = "00"
-					_set_digit_row(_hg_digits, "00", "",
+					EdgyDigits.set_row(_hg_digits, "00", "",
 						HG_DIGIT_TINT)
 				return
 	if _hg_textures.is_empty():
@@ -1511,7 +1399,7 @@ func _update_hourglass(delta: float) -> void:
 		_hg_seconds = secs
 		var label := "%02d" % secs
 		_hg_time.text = label
-		_set_digit_row(_hg_digits, label, "", HG_DIGIT_TINT)
+		EdgyDigits.set_row(_hg_digits, label, "", HG_DIGIT_TINT)
 
 func _unhandled_input(event: InputEvent) -> void:
 	if not _toolbar.visible or _result.visible:
