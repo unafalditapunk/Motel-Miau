@@ -215,40 +215,49 @@ Turn-based combat lives in `Scripts/Combat/`:
   `CombatManager.
   any_active(tree)` is the input lock checked by Player movement,
   BlockPlacementController, FloorPanel, AvatarPanel, and FloorEditor.
-- `CombatUI` (CanvasLayer): battle toolbar bottom-center — the
+- `CombatUI` (CanvasLayer): the façade. Its widgets are standalone
+  classes under `Scripts/Combat/`: `AbilityToolbar` (bottom-center
+  hotbar), `CombatTurnBanner` (top-center turn banner), `TurnRoster`
+  (left-edge turn order), `HealthOrb` + `Hourglass` (corner readouts),
+  plus shared `EdgyDigits` (pixel digit rows) and `PixelHpBar`
+  (chunked HP bar). `CombatUI` owns begin/refresh/input routing and
+  forwards. Battle toolbar bottom-center — the
   chrome is `Assets/UI/Sprites/toolbar/toolbar.png`, a 576x64 strip
   of nine identical 64px slot cells shown at half scale (32px);
-  `_build_slots` crops it via `AtlasTexture.region` to the equipped
-  count (hard cap 9 = the number-key range) and sizes `_toolbar` to
-  match. One slot per EQUIPPED ability; number keys
-  1-9 + click select; `AbilitySlotButton` inner class builds a
+  `AbilityToolbar.build_slots` crops it via `AtlasTexture.region` to
+  the equipped count (hard cap 9 = the number-key range) and sizes
+  the toolbar to match. One slot per EQUIPPED ability; number keys
+  1-9 + click select; `AbilitySlotButton` (inner class of
+  `AbilityToolbar`) builds a
   structured custom tooltip; Esc cancels targeting; the armed slot
   keeps its highlight until another pick or a successful use). The
   old top-left info panel is GONE — replaced by two widgets:
-  a transient turn BANNER top-center (`_banner`, a bare floating
+  a transient turn BANNER top-center (`CombatTurnBanner`, exposed as
+  `_banner`; a bare floating
   Label — no panel chrome, thick dark outline for legibility —
   `PixelUi.style_title` 16px) showing "Combat started!" on
-  `begin()` (the opening turn is pre-seeded into `_banner_key` so
-  it never also fires "My turn!"), "My turn!" on each player
+  `begin()` (the opening turn is pre-seeded via `banner.seed_turn()`
+  so it never also fires "My turn!"), "My turn!" on each player
   `turn_changed`, and
   "Enemy turn…" once per enemy phase (consecutive enemy turns
-  don't re-announce; `_maybe_announce_turn` dedupes on
-  id+round key); it holds ~1.2s then fades 0.4s via `_banner_tween`,
+  don't re-announce; `CombatTurnBanner.announce_turn` dedupes on
+  id+round key); it holds ~1.2s then fades 0.4s via its own tween,
   one at a time. `set_status` (hit lines, "Not enough time.") is
   currently a NO-OP stub — the banner is reserved for turn
   announcements; callers stay wired for a future message area. And a turn-ORDER ROSTER on the left edge
-  (`_roster`, top → just above the health orb): one ~46px row per
+  (`TurnRoster`, exposed as `_roster`; top → just above the health orb): one ~46px row per
   LIVING combatant ordered current-actor-first then
-  `session.turn_order` sequence (`_rebuild_roster`, sig-gated on
+  `session.turn_order` sequence (`TurnRoster.rebuild`, sig-gated on
   id list so refresh() spam doesn't rebuild); each row is a flat
   dark framed box with a thin HP bar across the top (green→red by
-  fraction, updated per-frame in `_update_roster`, which also
+  fraction, updated per-frame in `TurnRoster.update_roster`, which also
   evicts dead rows between refreshes) and a portrait: the
   SOUTH-WEST idle frame via `portrait_texture()` on
   Player/CombatEnemy (static art, not the live clip). Sprites for
   2-block-tall combatants (player `height_units >= 2`, foe
   `blocks_tall >= 2` — EnemyCatalog `blocks_tall` field, all
-  current mobs = 1) get `_portrait_crop` keeping only the top
+  current mobs = 1) get `TurnRoster._portrait_crop` (via
+  `TextureCropUtil.portrait_crop`) keeping only the top
   `ROSTER_CROP_TOP` (0.5) as a SQUARE window horizontally
   centered on the bust's opaque bbox (avatars stand off-center
   in their PNGs) — head+chest bust; 1-block mobs keep
@@ -267,17 +276,18 @@ Turn-based combat lives in `Scripts/Combat/`:
   (`_handle_hotbar_key` -> `player_end_turn`; buttons are FOCUS_NONE
   so Space can't be eaten by ui_accept). Two standalone corner
   widgets mirror each other: the health ORB bottom-left
-  (`Assets/UI/Sprites/health orb/`, tile000=full … tile014≈empty —
+  (`HealthOrb`; `Assets/UI/Sprites/health orb/`, tile000=full … tile014≈empty —
   the pack has no tile013) showing `cur/max` HP centered on the
   sprite, and the turn TIMER hourglass bottom-right
-  (`Assets/UI/Sprites/hourglass/`, tile000=full … tile015=empty)
+  (`Hourglass`; `Assets/UI/Sprites/hourglass/`, tile000=full … tile015=empty)
   showing seconds-left centered, visible only on the player's turn.
   Both are 88px Controls flush at the corner (0 margin);
-  `_load_cropped_frame` (via `TextureCropUtil.opaque_texture`) crops
+  each widget's `_load_cropped_frame` (via `TextureCropUtil.opaque_texture`)
+  crops
   each tile to its opaque pixels (the source art has transparent
   padding) and the control is sized to the texture aspect so nothing
   letterboxes. The hourglass is
-  driven per-frame by `_update_hourglass` off
+  driven per-frame by `CombatUI._update_hourglass` -> `Hourglass.update` off
   `CombatManager.turn_time_left` — a 15s clock
   (`TURN_TIME_SECONDS`) reset on every player `turn_changed`,
   ticked in `_process` via `_tick_turn_timer`, frozen during enemy
