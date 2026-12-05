@@ -70,16 +70,7 @@ const ORB_BREAK_DIR := "res://Assets/UI/Sprites/health orb/animations/Leave Comb
 const HG_BREAK_DIR := "res://Assets/UI/Sprites/hourglass/animations/Leave Combat/"
 const BREAK_FPS := 12.0
 const BREAK_ART_SIZE := 64.0
-## Turn-order roster (left edge): one ~44px row per living
-## combatant running from near the top down to just above the
-## health orb (which owns the bottom-left corner).
-const ROSTER_ROW := 46.0
-const ROSTER_PORTRAIT := 34.0
-const ROSTER_HP_H := 8.0
-## Portrait crop: keeps only the TOP fraction of the sprite's
-## opaque region — head + chest for 2-block-tall avatars/enemies,
-## same zoom the slime busts already read at. Legs/feet are cut.
-const ROSTER_CROP_TOP := 0.5
+
 
 var manager: CombatManager
 var target_mode := TargetMode.IDLE
@@ -96,10 +87,15 @@ var banner: CombatTurnBanner
 var _banner: Label:
 	get:
 		return banner
-## Turn-order roster rows: parallel dicts {c, fill} rebuilt when the
-## ordered alive set changes; HP bars update per frame.
-var _roster: VBoxContainer
-var _roster_rows: Array[Dictionary] = []
+## Turn-order roster widget (left edge, standalone). Tests read the
+## `_roster*` names below, so they forward to the widget.
+var roster: TurnRoster
+var _roster: VBoxContainer:
+	get:
+		return roster
+var _roster_rows: Array:
+	get:
+		return roster.rows if roster != null else []
 var _prompt: AnimatedSprite2D
 var _result_left := 0.0
 ## Battle toolbar slots, parallel to _slot_ids. Built once per
@@ -177,20 +173,11 @@ func _build() -> void:
 	# Turn-order roster — left edge, top to just above the health
 	# orb. One row per living combatant, current actor first.
 	# ------------------------------------------------------------------
-	_roster = VBoxContainer.new()
-	_roster.anchor_left = 0.0
-	_roster.anchor_right = 0.0
-	_roster.anchor_top = 0.0
-	_roster.anchor_bottom = 1.0
-	_roster.offset_left = 6.0
-	_roster.offset_right = 6.0 + ROSTER_ROW
-	_roster.offset_top = 10.0
-	# Ends at the orb's top edge (orb is ORB_SIZE tall, flush bottom).
-	_roster.offset_bottom = -(HealthOrb.ORB_SIZE + 10.0)
-	_roster.add_theme_constant_override("separation", 4)
-	_roster.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_roster.visible = false
-	add_child(_roster)
+	roster = TurnRoster.new()
+	roster.name = "Roster"
+	roster.ui = self
+	add_child(roster)
+	roster.build()
 
 	# ------------------------------------------------------------------
 	# Battle toolbar — bottom-center. A full-width bottom strip holds a
@@ -280,11 +267,7 @@ func begin() -> void:
 	_result_left = 0.0
 	# Fresh fight: drop last encounter's roster rows — the sig gate
 	# would otherwise keep them (same ids, same order).
-	for row in _roster_rows:
-		_roster.remove_child(row["panel"])
-		(row["panel"] as Control).queue_free()
-	_roster_rows.clear()
-	_roster.set_meta(&"sig", "")
+	roster.clear()
 	# The opening turn is announced by "Combat started!" alone —
 	# seed the dedupe key so refresh() can't also fire "My turn!".
 	if manager != null and manager.session != null:
@@ -323,7 +306,7 @@ func refresh() -> void:
 		return
 	var session := manager.session
 	banner.announce_turn(session)
-	_rebuild_roster(session)
+	roster.rebuild(session)
 	var pc := manager.player_combatant()
 	if pc != null:
 		_set_orb(pc.hp, pc.max_hp)
@@ -731,234 +714,6 @@ func format_reason(reason: StringName) -> String:
 		_:
 			return String(reason)
 
-# ------------------------------------------------------------------
-# Turn-order roster
-# ------------------------------------------------------------------
-
-## Rebuilds the roster only when the ordered set of LIVING
-## combatants changes (turn advance, death) — refresh() fires on
-## every attack/move, so an id+alive signature gates the rebuild.
-## HP bars themselves update per-frame in _update_roster so damage
-## doesn't need a rebuild.
-func _rebuild_roster(session: CombatSession) -> void:
-	if _roster == null:
-		return
-	var order: Array[Combatant] = []
-	var sig_parts: Array[String] = []
-	var n := session.turn_order.size()
-	if session.state == CombatSession.State.ACTIVE \
-			and session.turn_index >= 0 and n > 0:
-		for i in n:
-			var c := session.turn_order[(session.turn_index + i) % n]
-			if c.is_alive():
-				order.append(c)
-				sig_parts.append(String(c.id))
-	var sig := "|".join(sig_parts)
-	if sig == _roster.get_meta(&"sig", "") and not _roster_rows.is_empty():
-		return
-	_roster.set_meta(&"sig", sig)
-	for row in _roster_rows:
-		_roster.remove_child(row["panel"])
-		(row["panel"] as Control).queue_free()
-	_roster_rows.clear()
-	_roster.visible = not order.is_empty()
-	var current := session.current_combatant()
-	for c in order:
-		var is_current := current != null and c.id == current.id
-		var row := _make_roster_row(c, is_current)
-		_roster.add_child(row["panel"])
-		_roster_rows.append(row)
-
-## Per-frame roster upkeep: HP bar fraction/color and dead-row
-## eviction (a defeat between refreshes still drops the row).
-func _update_roster() -> void:
-	if _roster_rows.is_empty():
-		return
-	for row in _roster_rows:
-		var c: Combatant = row["c"]
-		if c == null or not is_instance_valid(c) or not c.is_alive():
-			if manager != null and manager.session != null:
-				_rebuild_roster(manager.session)
-			return
-		var frac := clampf(float(c.hp) / float(maxi(c.max_hp, 1)),
-			0.0, 1.0)
-		var bar := row["hp"] as PixelHpBar
-		if bar != null:
-			bar.fraction = frac
-
-## One roster row: framed box with a thin HP bar across the top
-## and the combatant's live sprite frame below it. Missing art
-## falls back to a tinted square + initial. Current actor gets a
-## bright border and full brightness; the rest dim.
-static var _roster_cell_tex: Texture2D = null
-
-## One toolbar cell (64x64 region of the strip) reused as the
-## roster row backdrop — cached so every row shares the atlas.
-func _roster_cell_texture() -> Texture2D:
-	if _roster_cell_tex == null and _toolbar_base_tex != null:
-		var atlas := AtlasTexture.new()
-		atlas.atlas = _toolbar_base_tex
-		atlas.region = Rect2(0.0, 0.0, TOOLBAR_CELL_PX, TOOLBAR_CELL_PX)
-		_roster_cell_tex = atlas
-	return _roster_cell_tex
-
-func _make_roster_row(c: Combatant, is_current: bool) -> Dictionary:
-	var panel := PanelContainer.new()
-	panel.custom_minimum_size = Vector2(ROSTER_ROW, ROSTER_ROW)
-	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var flat := StyleBoxFlat.new()
-	flat.bg_color = Color(0.05, 0.05, 0.09, 0.88)
-	flat.border_color = Color(0.85, 0.72, 0.45, 0.95) if is_current \
-		else Color(0.45, 0.42, 0.34, 0.8)
-	flat.set_border_width_all(1)
-	flat.set_corner_radius_all(0)
-	flat.anti_aliasing = false
-	flat.content_margin_left = 0.0
-	flat.content_margin_right = 0.0
-	flat.content_margin_top = 0.0
-	flat.content_margin_bottom = 0.0
-	panel.add_theme_stylebox_override(&"panel", flat)
-	PixelUi.nearest(panel)
-
-	# Box art: the hotbar slot cell (toolbar.png) stretched over the
-	# whole row — it replaces the flat chrome; the panel keeps only
-	# its 1px current-actor highlight border. Falls back to the flat
-	# panel alone when the strip is missing.
-	var cell_tex := _roster_cell_texture()
-	if cell_tex != null:
-		var bg := TextureRect.new()
-		bg.texture = cell_tex
-		bg.set_anchors_preset(Control.PRESET_FULL_RECT)
-		bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		bg.stretch_mode = TextureRect.STRETCH_SCALE
-		bg.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-		bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		panel.add_child(bg)
-
-	var box := Control.new()
-	box.custom_minimum_size = Vector2(
-		ROSTER_ROW - 6.0, ROSTER_ROW - 6.0)
-	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	box.modulate = Color.WHITE if is_current else Color(1, 1, 1, 0.6)
-	panel.add_child(box)
-
-	# HP bar: chunked pixel-art bar pinned to the top edge inside
-	# the frame; fraction set on build, then updated per-frame.
-	var frac := clampf(float(c.hp) / float(maxi(c.max_hp, 1)),
-		0.0, 1.0)
-	var hp_bar := PixelHpBar.new()
-	hp_bar.anchor_left = 0.0
-	hp_bar.anchor_right = 1.0
-	hp_bar.offset_left = 1.0
-	hp_bar.offset_right = -1.0
-	hp_bar.offset_top = 1.0
-	hp_bar.offset_bottom = 1.0 + ROSTER_HP_H
-	hp_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	hp_bar.fraction = frac
-	box.add_child(hp_bar)
-
-	# Portrait: the combatant's live sprite frame centered in the
-	# box; tinted square + initial when no art is available.
-	var tex := _portrait_texture(c)
-	if tex != null:
-		var pic := TextureRect.new()
-		pic.texture = tex
-		pic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		pic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		pic.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-		pic.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		pic.anchor_left = 0.5
-		pic.anchor_right = 0.5
-		pic.anchor_top = 0.5
-		pic.anchor_bottom = 0.5
-		pic.offset_left = -ROSTER_PORTRAIT * 0.5
-		pic.offset_top = -ROSTER_PORTRAIT * 0.5 + 3.0
-		pic.offset_right = ROSTER_PORTRAIT * 0.5
-		pic.offset_bottom = ROSTER_PORTRAIT * 0.5 + 3.0
-		box.add_child(pic)
-	else:
-		var hue := float(posmod(int(c.id.hash()), 360)) / 360.0
-		var swatch := ColorRect.new()
-		swatch.color = Color.from_hsv(hue, 0.55, 0.85)
-		swatch.anchor_left = 0.5
-		swatch.anchor_right = 0.5
-		swatch.anchor_top = 0.5
-		swatch.anchor_bottom = 0.5
-		swatch.offset_left = -ROSTER_PORTRAIT * 0.5
-		swatch.offset_top = -ROSTER_PORTRAIT * 0.5 + 3.0
-		swatch.offset_right = ROSTER_PORTRAIT * 0.5
-		swatch.offset_bottom = ROSTER_PORTRAIT * 0.5 + 3.0
-		swatch.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		box.add_child(swatch)
-		var letter := Label.new()
-		letter.text = c.display_name.left(1).to_upper()
-		letter.set_anchors_preset(Control.PRESET_FULL_RECT)
-		letter.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		letter.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-		letter.offset_top = 3.0
-		letter.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		letter.add_theme_color_override(&"font_outline_color",
-			Color(0.0, 0.0, 0.0, 0.9))
-		letter.add_theme_constant_override(&"outline_size", 3)
-		PixelUi.style_label(letter, PixelUi.TEXT_COLOR, 14, true)
-		box.add_child(letter)
-
-	# Highlight frame above the box art — the panel's own border sits
-	# under the stretched cell texture, so the current-actor ring is
-	# redrawn on top.
-	var frame := Panel.new()
-	frame.set_anchors_preset(Control.PRESET_FULL_RECT)
-	frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var frame_style := StyleBoxFlat.new()
-	frame_style.bg_color = Color(0.0, 0.0, 0.0, 0.0)
-	frame_style.border_color = Color(0.85, 0.72, 0.45, 0.95) if is_current \
-		else Color(0.45, 0.42, 0.34, 0.8)
-	frame_style.set_border_width_all(1)
-	frame_style.set_corner_radius_all(0)
-	frame_style.anti_aliasing = false
-	frame.add_theme_stylebox_override(&"panel", frame_style)
-	PixelUi.nearest(frame)
-	box.add_child(frame)
-
-	return {"c": c, "panel": panel, "hp": hp_bar}
-
-static var _portrait_crop_cache := {}
-
-## Head+chest crop for roster portraits: keeps the top
-## ROSTER_CROP_TOP fraction of the sprite's opaque region so tall
-## avatars/enemies read as a bust at the same zoom the slime
-## portraits already had. Cached per source texture (the cache
-## holds the source ref, so keys can't recycle).
-func _portrait_crop(tex: Texture2D) -> Texture2D:
-	if tex == null:
-		return null
-	if _portrait_crop_cache.has(tex):
-		return _portrait_crop_cache[tex]
-	var out := TextureCropUtil.portrait_crop(tex, ROSTER_CROP_TOP)
-	_portrait_crop_cache[tex] = out
-	return out
-
-## Portrait texture for a combatant's roster row: the south-west
-## idle frame from the player avatar or the foe's CombatEnemy,
-## cropped to head+chest by _portrait_crop.
-func _portrait_texture(c: Combatant) -> Texture2D:
-	if manager == null:
-		return null
-	if c.id == CombatManager.PLAYER_ID:
-		if manager.player != null and is_instance_valid(manager.player):
-			var tex := manager.player.portrait_texture()
-			# Avatar-sized (2-block) sprites get the head+chest
-			# crop; anything shorter keeps the full-body zoom.
-			if int(round(manager.player.height_units)) >= 2:
-				return _portrait_crop(tex)
-			return tex
-		return null
-	var foe := manager._combatant_node(c.id)
-	if foe != null and is_instance_valid(foe) and foe is CombatEnemy:
-		var f := foe as CombatEnemy
-		var tex := f.portrait_texture()
-		return _portrait_crop(tex) if f.blocks_tall >= 2 else tex
-	return null
 
 ## Brief end-of-encounter banner; the combat state is already torn
 ## down, this is purely cosmetic and self-hides.
@@ -1087,7 +842,7 @@ func _process(delta: float) -> void:
 		if _result_left <= 0.0:
 			_result.visible = false
 	_update_hourglass(delta)
-	_update_roster()
+	roster.update_roster()
 	_update_hover_hp()
 
 ## Per-frame hourglass refresh. Three states:
@@ -1177,7 +932,7 @@ func _update_hover_hp() -> void:
 	if _hover_hp == null:
 		_hover_hp = PixelHpBar.new()
 		_hover_hp.set_anchors_preset(Control.PRESET_TOP_LEFT)
-		_hover_hp.size = Vector2(HOVER_HP_W, ROSTER_HP_H)
+		_hover_hp.size = Vector2(HOVER_HP_W, TurnRoster.ROSTER_HP_H)
 		_hover_hp.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_hover_hp.visible = false
 		add_child(_hover_hp)
@@ -1202,7 +957,7 @@ func _update_hover_hp() -> void:
 	var zoom := get_viewport().get_canvas_transform().get_scale().x
 	var w := lerpf(HOVER_HP_W_MIN, HOVER_HP_W,
 		clampf((blocks - 1.0) / 1.0, 0.0, 1.0)) * zoom
-	var h := ROSTER_HP_H * zoom
+	var h := TurnRoster.ROSTER_HP_H * zoom
 	_hover_hp.size = Vector2(w, h)
 	var screen := _hover_anchor_screen(c, node)
 	_hover_hp.position = screen + Vector2(-w * 0.5, -h - 4.0 * zoom)
