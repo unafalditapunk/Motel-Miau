@@ -52,6 +52,7 @@ DayNightCycleSmokeTest,
 RoomLightingSmokeTest,
 CombatVfxSmokeTest, AdministrationSmokeTest,
 EnemyRosterSmokeTest, HostileSpawnSmokeTest,
+FloorGeometrySmokeTest, LootRollerSmokeTest,
 MipmapsSmokeTest.
 Each prints `<NAME>_SMOKE: OK`. Tests that touch the filesystem redirect
 `RoomSaveSystem.save_dir`/`FloorSaveSystem.save_root` to a

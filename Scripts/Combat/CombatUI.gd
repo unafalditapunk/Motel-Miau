@@ -20,6 +20,10 @@ extends CanvasLayer
 ## the armed slot again or clicking a marked target resolves the
 ## cast. The selected slot keeps its highlight until another
 ## selection, a successful resolution, or Escape cancels.
+##
+## Shared image cropping (opaque trims, roster busts) lives in
+## TextureCropUtil; planned widget extractions are Toolbar, Roster,
+## Orb, Hourglass and Banner.
 
 enum TargetMode { IDLE, ATTACK, ALLY }
 
@@ -612,13 +616,7 @@ func _skill_icon_texture(ability_id: StringName) -> Texture2D:
 	if ResourceLoader.exists(path):
 		var src := load(path) as Texture2D
 		if src != null:
-			var img := src.get_image()
-			if img != null:
-				var used := img.get_used_rect()
-				if used.size.x > 0 and used.size.y > 0 \
-						and used.size != img.get_size():
-					img = img.get_region(used)
-				tex = ImageTexture.create_from_image(img)
+			tex = TextureCropUtil.opaque_texture(src)
 	if tex == null:
 		tex = PixelUi.placeholder_icon(ability_id)
 	_skill_icon_cache[ability_id] = tex
@@ -632,14 +630,7 @@ func _load_cropped_frame(dir: String, index: int) -> Texture2D:
 	var src := load(dir + "tile%03d.png" % index) as Texture2D
 	if src == null:
 		return null
-	var img := src.get_image()
-	if img == null:
-		return src
-	var used := img.get_used_rect()
-	if used.size.x > 0 and used.size.y > 0 \
-			and used.size != img.get_size():
-		img = img.get_region(used)
-	return ImageTexture.create_from_image(img)
+	return TextureCropUtil.opaque_texture(src)
 
 ## Reserved for transient combat messages (hit lines, "Not enough
 ## time.", etc.). Currently a no-op — the banner is reserved for
@@ -1256,37 +1247,7 @@ func _portrait_crop(tex: Texture2D) -> Texture2D:
 		return null
 	if _portrait_crop_cache.has(tex):
 		return _portrait_crop_cache[tex]
-	var out := tex
-	var img := tex.get_image()
-	if img != null:
-		var used := img.get_used_rect()
-		if used.size.y > 0:
-			var crop_h := clampi(int(used.size.y * ROSTER_CROP_TOP),
-				8, used.size.y)
-			# Horizontally center the bust: avatars often stand
-			# off-center in their PNG, so find the opaque bbox of
-			# the top band and take a SQUARE window centered on it
-			# (clamped inside the image) instead of the raw crop.
-			var y0 := used.position.y
-			var y1 := mini(y0 + crop_h, used.position.y + used.size.y)
-			var min_x := used.position.x + used.size.x
-			var max_x := used.position.x - 1
-			for y in range(y0, y1):
-				for x in range(used.position.x,
-						used.position.x + used.size.x):
-					if img.get_pixel(x, y).a > 0.15:
-						min_x = mini(min_x, x)
-						max_x = maxi(max_x, x)
-			var cx := (min_x + max_x) * 0.5 if max_x >= min_x \
-				else used.position.x + used.size.x * 0.5
-			var side := crop_h
-			var rx := clampi(int(cx - side * 0.5), 0,
-				img.get_width() - side)
-			var region := Rect2i(rx, y0, side,
-				mini(side, img.get_height() - y0))
-			if region.size.x > 0 and region.size.y > 0:
-				out = ImageTexture.create_from_image(
-					img.get_region(region))
+	var out := TextureCropUtil.portrait_crop(tex, ROSTER_CROP_TOP)
 	_portrait_crop_cache[tex] = out
 	return out
 

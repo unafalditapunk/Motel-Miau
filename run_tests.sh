@@ -53,6 +53,8 @@ TESTS=(
     InventoryPersistenceSmokeTest
     InventoryPanelSmokeTest
     CurrencyPanelSmokeTest
+    FloorGeometrySmokeTest
+    LootRollerSmokeTest
     MipmapsSmokeTest
 )
 

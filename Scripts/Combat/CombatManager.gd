@@ -10,6 +10,11 @@ extends Node2D
 ## generalized interaction framework. Multiplayer peers (mode != OFF)
 ## never spawn enemies and refuse to start encounters — the manager
 ## exists but stays inert on dedicated servers and clients.
+##
+## Planned seams (see god-object plan): LootRoller already owns the
+## drop-table math; future extractions are EnemyDirector (spawns /
+## wander / hostile trigger), EnemyBrain (turn AI), VictoryChest
+## controller and CombatFeedback (VFX / camera / hit-stop).
 
 const INTERACT_KEY := KEY_E
 const INTERACT_RANGE := 2
@@ -1281,32 +1286,14 @@ func _clear_victory_chest() -> void:
 
 ## Rolls the foe's EnemyCatalog loot table once per kill and merges
 ## the counts into _pending_loot — the victory chest (or the direct
-## payout on a lost fight) carries whatever accumulated.
+## payout on a lost fight) carries whatever accumulated. The roll math
+## lives in LootRoller so it is testable without a manager.
 func _roll_enemy_loot(foe: CombatEnemy) -> void:
-	if foe == null or foe.enemy_id == &"":
+	if foe == null:
 		return
-	for entry in EnemyCatalog.loot_table(foe.enemy_id):
-		if randf() >= float(entry.get("chance", 0.0)):
-			continue
-		var lo := int(entry.get("min", 1))
-		var hi := int(entry.get("max", lo))
-		var n := randi_range(mini(lo, hi), maxi(lo, hi))
-		if n <= 0:
-			continue
-		# "item" may be a single id or a list — a list picks one id
-		# at random ("any tooth" style drops).
-		var item_ref: Variant = entry.get("item", &"")
-		var item_id := StringName(&"")
-		if item_ref is Array:
-			var pool := item_ref as Array
-			if pool.is_empty():
-				continue
-			item_id = StringName(pool[randi() % pool.size()])
-		else:
-			item_id = StringName(item_ref)
-		if item_id == &"":
-			continue
-		_pending_loot[item_id] = int(_pending_loot.get(item_id, 0)) + n
+	var rolled := LootRoller.roll(foe.enemy_id)
+	for item_id in rolled:
+		_pending_loot[item_id] = int(_pending_loot.get(item_id, 0)) + int(rolled[item_id])
 
 ## Grants a {item_id: count} loot dict through the session economy:
 ## currency-form items (ItemCatalog properties.wallet) credit the

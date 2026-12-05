@@ -13,6 +13,10 @@ extends Node
 ## Floor resources are auto-loaded from res://Resources/Floors/ on _ready
 ## (any .tres that loads as a Floor). Additional floors can be registered
 ## manually with register_floor().
+##
+## Pure footprint geometry (section unions, edge/overlap tests, bbox
+## math) lives in FloorGeometry — keep this class focused on floor
+## registry / materialization / persistence, not rect math.
 
 const FLOORS_DIR := "res://Resources/Floors"
 
@@ -241,7 +245,7 @@ func create_floor(floor_id: StringName, display_name := "", room_specs: Array[Fl
 	floor_def.rooms = specs
 	var first := specs[0]
 	floor_def.entry_room_id = first.room_id
-	var first_size := _resolved_spec_size(first)
+	var first_size := FloorGeometry.resolved_spec_size(first)
 	floor_def.spawn_position = Vector2i(first_size.x >> 1, first_size.y >> 1) \
 		if first_size != Vector2i.ZERO else Vector2i.ZERO
 	# Derive the floor's first spawn point from entry/spawn before
@@ -339,10 +343,10 @@ func validate_floor(floor_def: Floor) -> Array[String]:
 		if seen.has(spec.room_id):
 			problems.append("duplicate room id %s" % spec.room_id)
 		seen[spec.room_id] = true
-		var size := _resolved_spec_size(spec)
+		var size := FloorGeometry.resolved_spec_size(spec)
 		if size == Vector2i.ZERO or size.x <= 0 or size.y <= 0:
 			problems.append("room %s has no resolvable size" % spec.room_id)
-		var own := _spec_sections(spec)
+		var own := FloorGeometry.spec_sections(spec)
 		for i in range(own.size()):
 			for j in range(i + 1, own.size()):
 				if own[i].intersects(own[j]):
@@ -369,7 +373,7 @@ func validate_floor(floor_def: Floor) -> Array[String]:
 		for j in range(i + 1, bounds.size()):
 			var spec_a: FloorRoomSpec = bounds[i][0]
 			var spec_b: FloorRoomSpec = bounds[j][0]
-			if _sections_overlap(_spec_sections(spec_a), _spec_sections(spec_b)):
+			if FloorGeometry.sections_overlap(FloorGeometry.spec_sections(spec_a), FloorGeometry.spec_sections(spec_b)):
 				problems.append("room specs %s and %s have overlapping cells" % [
 					_id_text(spec_a.room_id), _id_text(spec_b.room_id)])
 	for connection in floor_def.connections:
@@ -442,117 +446,6 @@ func _spec_bounds(floor_def: Floor) -> Array:
 		bounds.append([spec, footprint])
 	return bounds
 
-## Global cell rects that make up a spec's footprint: its stored
-## shape_sections, or the single global_origin+size rectangle.
-static func _spec_sections(spec: FloorRoomSpec) -> Array[Rect2i]:
-	if spec == null:
-		return []
-	if not spec.shape_sections.is_empty():
-		return spec.shape_sections.duplicate()
-	var size := _resolved_spec_size(spec)
-	if size == Vector2i.ZERO:
-		return []
-	return [Rect2i(spec.global_origin, size)]
-
-## True when a global world cell lies inside any of the section rects.
-static func _cell_in_sections(cell: Vector2i, sections: Array[Rect2i]) -> bool:
-	for section in sections:
-		if section.has_point(cell):
-			return true
-	return false
-
-## Cell inside `sections` nearest to `target` (squared distance). Each
-## rect is convex, so clamping into it yields that rect's nearest
-## point; the closest candidate across sections wins. Used to snap
-## derived spawn points into shaped-room footprints.
-static func _nearest_section_cell(sections: Array[Rect2i], target: Vector2i) -> Vector2i:
-	var best := target
-	var best_dist := -1
-	for section in sections:
-		var clamped := target.clamp(section.position, section.end - Vector2i.ONE)
-		var delta := clamped - target
-		var dist: int = delta.x * delta.x + delta.y * delta.y
-		if best_dist < 0 or dist < best_dist:
-			best_dist = dist
-			best = clamped
-	return best
-
-## Union bounding box of a list of global cell rects.
-static func _sections_bounds(sections: Array[Rect2i]) -> Rect2i:
-	if sections.is_empty():
-		return Rect2i()
-	var result := sections[0]
-	for section in sections.slice(1):
-		result = result.merge(section)
-	return result
-
-## True when any section rect of A intersects any of B — exact for
-## cell unions since rect intersection means shared cells.
-static func _sections_overlap(a: Array[Rect2i], b: Array[Rect2i]) -> bool:
-	for ra in a:
-		for rb in b:
-			if ra.intersects(rb):
-				return true
-	return false
-
-## True when any section of A shares an edge segment with any section
-## of B — exact for cell unions (a cell-edge adjacency always lies on
-## a section boundary pair).
-static func _sections_share_edge(a: Array[Rect2i], b: Array[Rect2i]) -> bool:
-	for ra in a:
-		for rb in b:
-			if _specs_share_edge(ra, rb):
-				return true
-	return false
-
-## True when the section union is one edge-connected piece: sections
-## linked by overlap or shared edge form a single component.
-static func _sections_connected(sections: Array[Rect2i]) -> bool:
-	if sections.size() <= 1:
-		return true
-	var linked := {}
-	for i in range(sections.size()):
-		var neighbors: Array[int] = []
-		for j in range(sections.size()):
-			if i == j:
-				continue
-			if sections[i].intersects(sections[j]) or _specs_share_edge(sections[i], sections[j]):
-				neighbors.append(j)
-		linked[i] = neighbors
-	var seen := {0: true}
-	var frontier: Array[int] = [0]
-	while not frontier.is_empty():
-		var next: Array[int] = []
-		for node in frontier:
-			for other in linked[node]:
-				if not seen.has(other):
-					seen[other] = true
-					next.append(other)
-		frontier = next
-	return seen.size() == sections.size()
-
-static func _resolved_spec_size(spec: FloorRoomSpec) -> Vector2i:
-	if spec == null:
-		return Vector2i.ZERO
-	if not spec.shape_sections.is_empty():
-		return _sections_bounds(spec.shape_sections).size
-	if spec.size != Vector2i.ZERO:
-		return spec.size
-	if spec.room_definition != null:
-		return spec.room_definition.size
-	return Vector2i.ZERO
-
-## True when two cell rects share an edge segment — touching along a
-## side with positive overlap on the perpendicular axis. Corner-only
-## contact does not count (no door could be generated there).
-static func _specs_share_edge(a: Rect2i, b: Rect2i) -> bool:
-	var a_end := a.position + a.size
-	var b_end := b.position + b.size
-	var y_overlap := mini(a_end.y, b_end.y) - maxi(a.position.y, b.position.y)
-	var x_overlap := mini(a_end.x, b_end.x) - maxi(a.position.x, b.position.x)
-	var side_by_side := (a_end.x == b.position.x or b_end.x == a.position.x) and y_overlap > 0
-	var stacked := (a_end.y == b.position.y or b_end.y == a.position.y) and x_overlap > 0
-	return side_by_side or stacked
 
 # ------------------------------------------------------------------
 # Materialization
@@ -1031,10 +924,10 @@ func _add_room_to_floor(floor_def: Floor, world: RoomWorld, spec: FloorRoomSpec)
 		return {"ok": false, "room": null, "spec": null, "reason": reason}
 	if floor_def == null or world == null or spec == null:
 		return refuse.call("requires a floor, a RoomWorld, and a spec.")
-	var sections := _spec_sections(spec)
+	var sections := FloorGeometry.spec_sections(spec)
 	if sections.is_empty():
 		return refuse.call("room %s has no resolvable size." % spec.room_id)
-	var bounds := _sections_bounds(sections)
+	var bounds := FloorGeometry.sections_bounds(sections)
 	if bounds.size.x < Floor.MIN_ROOM_DIMENSION or bounds.size.y < Floor.MIN_ROOM_DIMENSION:
 		return refuse.call("room %s bounds %s are below the %dx%d minimum." % [
 			spec.room_id, bounds.size, Floor.MIN_ROOM_DIMENSION, Floor.MIN_ROOM_DIMENSION])
@@ -1046,14 +939,14 @@ func _add_room_to_floor(floor_def: Floor, world: RoomWorld, spec: FloorRoomSpec)
 		for j in range(i + 1, sections.size()):
 			if sections[i].intersects(sections[j]):
 				return refuse.call("room %s has overlapping shape sections." % spec.room_id)
-	if not _sections_connected(sections):
+	if not FloorGeometry.sections_connected(sections):
 		return refuse.call("room %s sections do not form one connected shape." % spec.room_id)
 	for other in floor_def.rooms:
 		if other == null:
 			continue
 		if other.room_id == spec.room_id:
 			return refuse.call("room id %s is already used by this floor." % spec.room_id)
-		if _sections_overlap(sections, _spec_sections(other)):
+		if FloorGeometry.sections_overlap(sections, FloorGeometry.spec_sections(other)):
 			return refuse.call("room %s at %s overlaps room %s." % [
 				spec.room_id, bounds.position, other.room_id])
 	# No orphan rooms: a new room must share an edge with an existing
@@ -1063,7 +956,7 @@ func _add_room_to_floor(floor_def: Floor, world: RoomWorld, spec: FloorRoomSpec)
 		for other in floor_def.rooms:
 			if other == null:
 				continue
-			if _sections_share_edge(sections, _spec_sections(other)):
+			if FloorGeometry.sections_share_edge(sections, FloorGeometry.spec_sections(other)):
 				touches = true
 				break
 		if not touches:
@@ -1135,14 +1028,14 @@ func _can_delete_room(floor_def: Floor, world: RoomWorld, room_id: Vector2i,
 	for other_id in all_sections:
 		if other_id == room_id:
 			continue
-		if not _sections_share_edge(target_sections, all_sections[other_id]):
+		if not FloorGeometry.sections_share_edge(target_sections, all_sections[other_id]):
 			continue
 		# `other_id` is a neighbor: it must keep another neighbor.
 		var keeps_neighbor := false
 		for third_id in all_sections:
 			if third_id == room_id or third_id == other_id:
 				continue
-			if _sections_share_edge(all_sections[other_id], all_sections[third_id]):
+			if FloorGeometry.sections_share_edge(all_sections[other_id], all_sections[third_id]):
 				keeps_neighbor = true
 				break
 		if not keeps_neighbor:
@@ -1153,7 +1046,7 @@ func _can_delete_room(floor_def: Floor, world: RoomWorld, room_id: Vector2i,
 	if not spawns.is_empty():
 		var inside := 0
 		for cell in spawns:
-			if _cell_in_sections(cell, target_sections):
+			if FloorGeometry.cell_in_sections(cell, target_sections):
 				inside += 1
 		if inside > 0 and spawns.size() - inside < Floor.MIN_SPAWN_POINTS:
 			return refuse.call("Room contains spawn point(s); the floor must keep at least %d." % Floor.MIN_SPAWN_POINTS)
@@ -1208,7 +1101,7 @@ func _remove_room_from_floor(floor_def: Floor, world: RoomWorld, room_id: Vector
 	var fallback_id := Vector2i.ZERO
 	var fallback_found := false
 	for other_id in all_sections:
-		if other_id != room_id and _sections_share_edge(target_sections, all_sections[other_id]):
+		if other_id != room_id and FloorGeometry.sections_share_edge(target_sections, all_sections[other_id]):
 			fallback_id = other_id
 			fallback_found = true
 			break
@@ -1224,7 +1117,7 @@ func _remove_room_from_floor(floor_def: Floor, world: RoomWorld, room_id: Vector
 					break
 		var entry_spec := floor_def.find_room_spec(floor_def.entry_room_id)
 		if entry_spec != null:
-			var entry_size := _resolved_spec_size(entry_spec)
+			var entry_size := FloorGeometry.resolved_spec_size(entry_spec)
 			floor_def.spawn_position = Vector2i(entry_size.x >> 1, entry_size.y >> 1)
 	for i in range(floor_def.rooms.size() - 1, -1, -1):
 		var spec: FloorRoomSpec = floor_def.rooms[i]
@@ -1236,7 +1129,7 @@ func _remove_room_from_floor(floor_def: Floor, world: RoomWorld, room_id: Vector
 	if not floor_def.spawn_points.is_empty():
 		var kept: Array[Vector2i] = []
 		for cell in floor_def.spawn_points:
-			if not _cell_in_sections(cell, target_sections):
+			if not FloorGeometry.cell_in_sections(cell, target_sections):
 				kept.append(cell)
 		floor_def.spawn_points = kept
 		_sync_entry_from_spawns(floor_def)
@@ -1320,7 +1213,7 @@ func spawn_cell_room(floor_def: Floor, world_cell: Vector2i) -> FloorRoomSpec:
 	if floor_def == null:
 		return null
 	for spec in floor_def.rooms:
-		if spec != null and _cell_in_sections(world_cell, _spec_sections(spec)):
+		if spec != null and FloorGeometry.cell_in_sections(world_cell, FloorGeometry.spec_sections(spec)):
 			return spec
 	return null
 
@@ -1342,7 +1235,7 @@ func _arrival_cell_valid_on_floor(floor_id: StringName, floor_def: Floor,
 				continue
 			var spec := spec_from_layout_entry(entry)
 			if spec != null \
-					and _cell_in_sections(world_cell, _spec_sections(spec)):
+					and FloorGeometry.cell_in_sections(world_cell, FloorGeometry.spec_sections(spec)):
 				return true
 		return false
 	return spawn_cell_room(floor_def, world_cell) != null
@@ -1367,16 +1260,16 @@ func _derive_spawn_point(floor_def: Floor) -> Variant:
 		spec = floor_def.rooms[0]
 	if spec == null:
 		return null
-	var size := _resolved_spec_size(spec)
+	var size := FloorGeometry.resolved_spec_size(spec)
 	var local := floor_def.spawn_position
 	if size != Vector2i.ZERO:
 		local = local.clamp(Vector2i.ZERO, size - Vector2i.ONE)
 	var global := spec.global_origin + local
-	var sections := _spec_sections(spec)
+	var sections := FloorGeometry.spec_sections(spec)
 	if sections.is_empty():
 		return null
-	if not _cell_in_sections(global, sections):
-		global = _nearest_section_cell(sections, global)
+	if not FloorGeometry.cell_in_sections(global, sections):
+		global = FloorGeometry.nearest_section_cell(sections, global)
 	return global
 
 ## Rewrites entry_room_id/spawn_position to mirror spawn_points[0]:
@@ -2029,7 +1922,7 @@ func _floor_spec_sections_for(floor_def: Floor) -> Dictionary:
 	for spec in floor_def.rooms:
 		if spec == null:
 			continue
-		var footprint := _spec_sections(spec)
+		var footprint := FloorGeometry.spec_sections(spec)
 		if footprint.is_empty():
 			continue
 		sections[spec.room_id] = footprint
@@ -2378,7 +2271,7 @@ func _create_room(world: RoomWorld, spec: FloorRoomSpec) -> Room:
 	# global_origin/size to materialize correctly.
 	var origin := spec.global_origin
 	if shaped:
-		var footprint := _sections_bounds(spec.shape_sections)
+		var footprint := FloorGeometry.sections_bounds(spec.shape_sections)
 		if footprint.size != Vector2i.ZERO:
 			origin = footprint.position
 			spec_size = footprint.size

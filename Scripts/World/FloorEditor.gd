@@ -20,6 +20,9 @@ extends Node2D
 ## Player movement and object placement are blocked via
 ## FloorEditor.any_active() checks in Player and
 ## BlockPlacementController.
+##
+## Pure rect/section math lives in FloorGeometry; this class owns the
+## mode state machine, input routing, tools and panels.
 
 enum ViewMode { GRID, ROOMS }
 ## Editing tool: NONE = camera/navigation only, CREATE_ROOM = drag a
@@ -1430,12 +1433,7 @@ func _handle_spawn_click() -> void:
 
 ## Union bounding box of the pending shape, or an empty rect.
 func _pending_bounds() -> Rect2i:
-	if _pending_sections.is_empty():
-		return Rect2i()
-	var result := _pending_sections[0]
-	for section in _pending_sections.slice(1):
-		result = result.merge(section)
-	return result
+	return FloorGeometry.sections_bounds(_pending_sections)
 
 ## Current drag rect as an inclusive-cell Rect2i (origin + size), or
 ## the pending shape's bounds when nothing is being dragged.
@@ -1447,9 +1445,7 @@ func _selection_rect() -> Rect2i:
 	return _pending_bounds()
 
 static func _rect_from_cells(first: Vector2i, second: Vector2i) -> Rect2i:
-	var min_cell := Vector2i(mini(first.x, second.x), mini(first.y, second.y))
-	var max_cell := Vector2i(maxi(first.x, second.x), maxi(first.y, second.y))
-	return Rect2i(min_cell, max_cell - min_cell + Vector2i.ONE)
+	return FloorGeometry.rect_from_cells(first, second)
 
 ## Validity of a candidate section list (global cell rects) against the
 ## live room layout. Sections must be sized, non-overlapping, edge-
@@ -1458,7 +1454,7 @@ static func _rect_from_cells(first: Vector2i, second: Vector2i) -> Rect2i:
 func _shape_validity(sections: Array[Rect2i]) -> SelectionValidity:
 	if sections.is_empty():
 		return SelectionValidity.INVALID
-	var bounds := _pending_bounds_of(sections)
+	var bounds := FloorGeometry.sections_bounds(sections)
 	if bounds.size.x > MAX_ROOM_DIMENSION or bounds.size.y > MAX_ROOM_DIMENSION:
 		return SelectionValidity.INVALID
 	for section in sections:
@@ -1469,7 +1465,7 @@ func _shape_validity(sections: Array[Rect2i]) -> SelectionValidity:
 		for j in range(i + 1, sections.size()):
 			if sections[i].intersects(sections[j]):
 				return SelectionValidity.OVERLAP
-	if not FloorManager._sections_connected(sections):
+	if not FloorGeometry.sections_connected(sections):
 		return SelectionValidity.DISCONNECTED
 	if _room_world != null:
 		var has_rooms := false
@@ -1487,34 +1483,6 @@ func _shape_validity(sections: Array[Rect2i]) -> SelectionValidity:
 			return SelectionValidity.ISOLATED
 	return SelectionValidity.VALID
 
-static func _pending_bounds_of(sections: Array[Rect2i]) -> Rect2i:
-	if sections.is_empty():
-		return Rect2i()
-	var result := sections[0]
-	for section in sections.slice(1):
-		result = result.merge(section)
-	return result
-
-## Edge adjacency: the rects must touch along a side with positive
-## overlap on the perpendicular axis — corner contact does not count.
-static func _edges_touch(a: Rect2i, b: Rect2i) -> bool:
-	var a_end := a.position + a.size
-	var b_end := b.position + b.size
-	var y_overlap := mini(a_end.y, b_end.y) - maxi(a.position.y, b.position.y)
-	var x_overlap := mini(a_end.x, b_end.x) - maxi(a.position.x, b.position.x)
-	var side_by_side := (a_end.x == b.position.x or b_end.x == a.position.x) and y_overlap > 0
-	var stacked := (a_end.y == b.position.y or b_end.y == a.position.y) and x_overlap > 0
-	return side_by_side or stacked
-
-## Total footprint cells of a section list (union, overlaps counted once).
-static func _shape_cell_count(sections: Array[Rect2i]) -> int:
-	var cells := {}
-	for section in sections:
-		for x in range(section.position.x, section.end.x):
-			for y in range(section.position.y, section.end.y):
-				cells[Vector2i(x, y)] = true
-	return cells.size()
-
 ## True when any section shares a full edge segment (not just a corner)
 ## with at least one live room's footprint sections.
 func _shape_touches_existing(sections: Array[Rect2i]) -> bool:
@@ -1525,7 +1493,7 @@ func _shape_touches_existing(sections: Array[Rect2i]) -> bool:
 			continue
 		for room_section in room.global_sections():
 			for section in sections:
-				if _edges_touch(section, room_section):
+				if FloorGeometry.cells_share_edge(section, room_section):
 					return true
 	return false
 
@@ -1540,7 +1508,7 @@ func _section_add_error(rect: Rect2i) -> String:
 	for section in _pending_sections:
 		if rect.intersects(section):
 			return "overlaps the pending shape"
-		if _edges_touch(rect, section):
+		if FloorGeometry.cells_share_edge(rect, section):
 			touches_pending = true
 	if not touches_pending:
 		return "must share an edge with the pending shape"
@@ -1594,7 +1562,7 @@ func _open_panel(_rect: Rect2i) -> void:
 		return
 	var bounds := _pending_bounds()
 	_panel_info.text = "Sections: %d   Cells: %d   Bounds: %dx%d at (%d, %d)" % [
-		_pending_sections.size(), _shape_cell_count(_pending_sections),
+		_pending_sections.size(), FloorGeometry.shape_cell_count(_pending_sections),
 		bounds.size.x, bounds.size.y, bounds.position.x, bounds.position.y]
 	_panel_id_edit.text = _next_room_id_label()
 	_panel_id_edit.editable = false
