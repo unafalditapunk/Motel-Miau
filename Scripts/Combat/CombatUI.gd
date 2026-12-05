@@ -70,10 +70,6 @@ const ORB_BREAK_DIR := "res://Assets/UI/Sprites/health orb/animations/Leave Comb
 const HG_BREAK_DIR := "res://Assets/UI/Sprites/hourglass/animations/Leave Combat/"
 const BREAK_FPS := 12.0
 const BREAK_ART_SIZE := 64.0
-## Turn banner (top-center): one transient line, ~1.2s hold then a
-## short fade. Only one message at a time — a new one replaces it.
-const BANNER_HOLD := 1.2
-const BANNER_FADE := 0.4
 ## Turn-order roster (left edge): one ~44px row per living
 ## combatant running from near the top down to just above the
 ## health orb (which owns the bottom-left corner).
@@ -94,15 +90,12 @@ var armed_ability: StringName = &""
 var hovered_ability: StringName = &""
 
 var _result: Label
-## Transient top-center banner (bare floating Label) + fade tween.
-var _banner: Label
-var _banner_tween: Tween
-## Turn key last announced — dedupes refresh() calls so a banner
-## only fires when the acting combatant actually changes.
-var _banner_key := ""
-## True while the last announced actor was an enemy — consecutive
-## enemy turns don't re-announce ("Enemy turn…" once per phase).
-var _banner_prev_enemy := false
+## Transient top-center turn banner (bare floating Label plus its
+## fade tween). Tests read `_banner`, so that name forwards to it.
+var banner: CombatTurnBanner
+var _banner: Label:
+	get:
+		return banner
 ## Turn-order roster rows: parallel dicts {c, fill} rebuilt when the
 ## ordered alive set changes; HP bars update per frame.
 var _roster: VBoxContainer
@@ -175,25 +168,10 @@ func _build() -> void:
 	# panel chrome) kept legible by a thick dark outline; the
 	# branding font is used when present.
 	# ------------------------------------------------------------------
-	_banner = Label.new()
-	_banner.anchor_left = 0.5
-	_banner.anchor_right = 0.5
-	_banner.anchor_top = 0.0
-	_banner.anchor_bottom = 0.0
-	_banner.offset_left = -160.0
-	_banner.offset_right = 160.0
-	_banner.offset_top = 12.0
-	_banner.offset_bottom = 44.0
-	_banner.grow_horizontal = Control.GROW_DIRECTION_BOTH
-	_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_banner.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_banner.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_banner.add_theme_color_override(&"font_outline_color",
-		Color(0.0, 0.0, 0.0, 0.95))
-	_banner.add_theme_constant_override(&"outline_size", 6)
-	PixelUi.style_title(_banner, PixelUi.TEXT_COLOR, 24, true)
-	_banner.visible = false
-	add_child(_banner)
+	banner = CombatTurnBanner.new()
+	banner.name = "Banner"
+	add_child(banner)
+	banner.build()
 
 	# ------------------------------------------------------------------
 	# Turn-order roster — left edge, top to just above the health
@@ -312,14 +290,12 @@ func begin() -> void:
 	if manager != null and manager.session != null:
 		var opening := manager.session.current_combatant()
 		if opening != null:
-			_banner_key = "%s|%d" % [opening.id,
-				manager.session.round_number]
-			_banner_prev_enemy = opening.id != CombatManager.PLAYER_ID
+			banner.seed_turn(opening.id, manager.session.round_number)
 	_build_slots()
 	_toolbar.visible = true
 	_orb.visible = true
 	refresh()
-	_show_banner("Combat started!")
+	banner.show_message("Combat started!")
 	# Entering a fight: replay the Leave Combat break clips in
 	# reverse so the orb/hourglass look like they reassemble.
 	_play_break_clip(ORB_BREAK_DIR, _orb.get_global_rect().get_center(),
@@ -334,7 +310,7 @@ func hide_ui() -> void:
 	_result.visible = false
 	_result_left = 0.0
 	_roster.visible = false
-	_hide_banner()
+	banner.hide_message()
 	target_mode = TargetMode.IDLE
 	armed_ability = &""
 	hovered_ability = &""
@@ -346,7 +322,7 @@ func refresh() -> void:
 	if manager == null or manager.session == null:
 		return
 	var session := manager.session
-	_maybe_announce_turn(session)
+	banner.announce_turn(session)
 	_rebuild_roster(session)
 	var pc := manager.player_combatant()
 	if pc != null:
@@ -756,51 +732,8 @@ func format_reason(reason: StringName) -> String:
 			return String(reason)
 
 # ------------------------------------------------------------------
-# Turn banner + turn-order roster
+# Turn-order roster
 # ------------------------------------------------------------------
-
-## Shows one transient banner line; a new message kills the old
-## fade and restarts the hold. Self-hides after BANNER_HOLD +
-## BANNER_FADE seconds.
-func _show_banner(text: String) -> void:
-	if _banner == null:
-		return
-	_banner.text = text
-	_banner.visible = true
-	_banner.modulate.a = 1.0
-	if _banner_tween != null and _banner_tween.is_valid():
-		_banner_tween.kill()
-	_banner_tween = create_tween()
-	_banner_tween.tween_interval(BANNER_HOLD)
-	_banner_tween.tween_property(_banner, "modulate:a", 0.0, BANNER_FADE)
-	_banner_tween.tween_callback(_hide_banner)
-
-func _hide_banner() -> void:
-	if _banner_tween != null and _banner_tween.is_valid():
-		_banner_tween.kill()
-		_banner_tween = null
-	if _banner != null:
-		_banner.visible = false
-		_banner.modulate.a = 1.0
-
-## Announces turn transitions once per acting combatant: "My turn!"
-## on the player's turns, "Enemy turn…" once per enemy phase
-## (consecutive enemy turns don't re-announce). Keyed on
-## id+round so refresh() spam can't retrigger it.
-func _maybe_announce_turn(session: CombatSession) -> void:
-	var current := session.current_combatant()
-	if current == null or session.state != CombatSession.State.ACTIVE:
-		return
-	var key := "%s|%d" % [current.id, session.round_number]
-	if key == _banner_key:
-		return
-	_banner_key = key
-	var is_player := current.id == CombatManager.PLAYER_ID
-	if is_player:
-		_show_banner("My turn!")
-	elif not _banner_prev_enemy:
-		_show_banner("Enemy turn…")
-	_banner_prev_enemy = not is_player
 
 ## Rebuilds the roster only when the ordered set of LIVING
 ## combatants changes (turn advance, death) — refresh() fires on
@@ -1037,7 +970,7 @@ func show_result(text: String) -> void:
 	_toolbar.visible = false
 	_orb.visible = false
 	_roster.visible = false
-	_hide_banner()
+	banner.hide_message()
 	_play_break_clip(ORB_BREAK_DIR, orb_center, HealthOrb.ORB_SIZE)
 	_play_break_clip(HG_BREAK_DIR, hg_center, Hourglass.HG_SIZE)
 	_result.text = text
