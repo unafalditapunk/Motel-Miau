@@ -1369,8 +1369,14 @@ func _update_enemy_room_visuals() -> void:
 			and (not in_battle or _combat_enemies.has(foe))
 		if foe.visible != revealed:
 			foe.visible = revealed
-		foe.set_room_deemphasis(
-			room.deemphasis_material if room != null else null)
+		# Light levels apply to the enemy's cell — same rule as players.
+		var mat: Material = null
+		if room != null:
+			mat = visuals.material_for_cell(room,
+				foe.world_cell - room.cell_origin)
+			if mat == null:
+				mat = room.deemphasis_material
+		foe.set_room_deemphasis(mat)
 
 ## Drives every enemy's idle hops. Runs every frame but only acts
 ## when wander_enabled (prototype spawn), no encounter is live, and

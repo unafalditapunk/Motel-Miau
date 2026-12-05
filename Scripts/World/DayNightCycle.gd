@@ -276,7 +276,15 @@ func _sync_player_materials() -> void:
 		var p := node as Player
 		if p == null or p.visual == null:
 			continue
-		var mat: Material = p.room.deemphasis_material if p.room != null else null
+		# Light levels apply to the cell the avatar stands on — a
+		# player near a lamp picks up its level material, not just
+		# the flat room material.
+		var mat: Material = null
+		if p.room != null:
+			if _room_world != null and _room_world.visuals != null:
+				mat = _room_world.visuals.material_for_cell(p.room, p.grid_position)
+			else:
+				mat = p.room.deemphasis_material
 		if p.visual.material != mat:
 			p.visual.material = mat
 

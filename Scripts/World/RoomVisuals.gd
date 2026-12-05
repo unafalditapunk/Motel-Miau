@@ -39,6 +39,10 @@ var _emissive_mats: Dictionary = {}
 ## get the level material matching their cell's distance (8 = clear,
 ## fading toward the room ambient). Level 0 keeps the room material.
 var _level_mats: Dictionary = {}
+## room -> Array[Vector2i] of lamp emitter cells, cached by
+## _apply_light_levels so material_for_cell can answer per-cell
+## queries (players, enemies) without recomputing.
+var _room_emitters: Dictionary = {}
 ## Rooms whose cells_changed signal already feeds light-level
 ## re-application (tile/carpet resyncs must run first, hence deferred).
 var _level_listening: Dictionary = {}
@@ -79,6 +83,7 @@ func forget_room(room: Room) -> void:
 	_room_materials.erase(room)
 	_emissive_mats.erase(room)
 	_level_mats.erase(room)
+	_room_emitters.erase(room)
 	_level_listening.erase(room)
 	_room_light_sig.erase(room)
 	_room_home.erase(room)
@@ -381,6 +386,7 @@ func _apply_light_levels(room: Room) -> void:
 		for block in room.block_layer.blocks:
 			if LAMP_DEFS.has(block.block_id):
 				emitters.append_array(block.occupied_cells())
+	_room_emitters[room] = emitters
 	# No lamps and no level materials ever created → every sprite
 	# already carries the room material via deemphasis; nothing to do.
 	if emitters.is_empty() and not _level_mats.has(room):
@@ -425,6 +431,22 @@ func _apply_light_levels(room: Room) -> void:
 				item.material = block_mat
 	if emitters.is_empty() and _level_mats.has(room):
 		_level_mats.erase(room)
+
+## Material for a dynamic sprite (player, enemy) standing on a
+## room-local cell: the level material matching that cell's light
+## level, or the room's own deemphasis material when unlit. Level
+## materials are created on demand with the room's current config.
+func material_for_cell(room: Room, cell: Vector2i) -> Material:
+	if room == null:
+		return null
+	var room_mat := room.deemphasis_material
+	var emitters: Array = _room_emitters.get(room, [])
+	if emitters.is_empty() or room_mat == null:
+		return room_mat
+	var lvl := _cell_light_level(cell, emitters)
+	if lvl <= 0:
+		return room_mat
+	return _level_material(room, lvl)
 
 ## Tile/carpet resyncs recreate sprites with the room material —
 ## deferred so the layer's own deferred resync runs first, then we

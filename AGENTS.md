@@ -938,10 +938,10 @@ bullets below.
   change), `_on_room_content_changed` refreshes lamp uniforms,
   `set_sky_grade(top,bottom,screen_h,cam,zoom)` is pushed EVERY FRAME
   by DayNightCycle._apply_visuals (post weather dim/desat). Players
-  aren't room children: DayNightCycle._sync_player_materials mirrors
-  `player.room.deemphasis_material` onto every Player visual each
-  frame (remote avatars included); enemies inherit free via
-  CombatManager's existing per-frame room.deemphasis_material sync.
+  aren't room children: DayNightCycle._sync_player_materials and
+  CombatManager's enemy sync call `visuals.material_for_cell(room,
+  local_cell)` every frame, so avatars/enemies pick up the level
+  material of the cell they stand on (level 0 → room material).
 - Day/night + weather (`DayNightCycle`, Scripts/World +
   `WeatherFX`): WorldBootstrap adds a `DayNightCycle` Node (group
   `day_night_cycles`) that advances `time_hours` (full day =
