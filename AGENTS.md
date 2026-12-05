@@ -912,9 +912,10 @@ bullets below.
   slider calls `room_world.visuals.refresh()` for instant re-tint).
   The shader evaluates per-pixel: vertex() passes screen position
   through CANVAS_MATRIX; fragment applies mood tint OR sky gradient
-  (grade_top/bottom at screen-Y), then lamp pools — up to 8 lamps as
-  vec4 uniform arrays (world-px pos + radius, color*energy) reconstructed
-  per pixel via cam_center/cam_zoom unprojection — then neighbor
+  (grade_top/bottom at screen-Y), then `light_level` lerps ambient→
+  warm-white by level/8 (the ONLY lamp lighting — the old analytic
+  lamp pools are gone; `lamp_count` is pinned 0 and the shader's
+  dormant pool arrays are dead code), then neighbor
   deemphasis (strength desat/dim/blur/alpha) LAST so dimmed rooms dim
   their lamps too. strength=0 is TRUE identity (sat_mix base is 1.0 —
   materials now persist at strength 0 for lighting, so any residual
@@ -927,10 +928,24 @@ bullets below.
   carpets take their brightest covered cell), and block/furniture a
   level ShaderMaterial — `_level_material(room, lvl)` shares the
   room's light config plus `light_level`, which the shader lerps
-  ambient→warm-white by level/8. Level = 8 − Manhattan distance to
-  the nearest lamp cell (lamp cell and same-cell carpet/floor = 8,
-  4 orthogonal neighbors = 7, diagonals = 6 …); level 0 keeps the
-  room material. Re-applies on room_content_changed and cells_changed
+  ambient→warm-white by level/8. Levels come from ONE world-space
+  light field `_world_light_field` (world-cell coords =
+  `room.cell_origin + local`, cached + `_light_field_dirty` flag):
+  BFS flood from every lamp cell in every registered room, seeded at
+  energy*8 (luxury 8 … candle 3), each orthogonal step costs 1,
+  entering a solid-occupied cell costs +1 (soft occlusion — walls
+  shadow but light seeps through), and each height unit of floor
+  elevation difference costs +1 (vertical degradation; height =
+  tile_elevation + highest solid block BASE elevation, so a lamp's
+  own height never shadows its neighbors). Because the field is
+  world-space, light PROPAGATES BETWEEN ROOMS through open edges —
+  a doorway-adjacent lamp lights the neighbor room's cells; cells
+  with no owning room or outside every room's bounds stop the flood.
+  Recomputed lazily on `_apply_light_levels`/`material_for_cell`
+  whenever `_light_field_dirty` (set by `_on_room_content_changed`,
+  `forget_room`, building-room switch). Level 0 keeps the room
+  material. Re-applies on
+  room_content_changed and cells_changed
   (deferred so layer resyncs run first); strength + set_sky_grade
   cover level mats too. RoomVisuals decides per room:
   `_room_light_type` (floor_managers group → active_floor spec),

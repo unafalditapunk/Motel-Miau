@@ -17,16 +17,18 @@ const ROOM_MOOD := {
 	FloorRoomSpec.LightType.COZY: Color(0.45, 0.38, 0.42),
 	FloorRoomSpec.LightType.DARK: Color(0.08, 0.07, 0.12),
 }
-## Lamp furniture → light pool, mirroring the shader's MAX_LAMPS=8.
-## radius is world px; color*energy is added per-pixel by falloff².
+## Lamp furniture → light emitter: energy seeds the BFS level
+## (round(energy*8): luxury 8 … candle 3). radius/color are legacy
+## pool fields, no longer read by the level system.
 const LAMP_DEFS := {
 	&"luxury_lamp": {"color": Color(1.0, 0.72, 0.38), "radius": 150.0, "energy": 1.0},
 	&"garden_lamp": {"color": Color(0.55, 0.85, 0.6), "radius": 130.0, "energy": 0.9},
 	&"broken_lamp": {"color": Color(1.0, 0.55, 0.28), "radius": 85.0, "energy": 0.5},
 	&"broken_candle_lamp": {"color": Color(1.0, 0.5, 0.22), "radius": 62.0, "energy": 0.38},
 }
-const MAX_LAMPS := 8
 const MAX_LIGHT_LEVEL := 8
+const LIGHT_DIRS: Array[Vector2i] = [Vector2i(1, 0), Vector2i(-1, 0),
+	Vector2i(0, 1), Vector2i(0, -1)]
 
 var _room_world: RoomWorld
 var _floor_manager: FloorManager
@@ -39,10 +41,12 @@ var _emissive_mats: Dictionary = {}
 ## get the level material matching their cell's distance (8 = clear,
 ## fading toward the room ambient). Level 0 keeps the room material.
 var _level_mats: Dictionary = {}
-## room -> Array[Vector2i] of lamp emitter cells, cached by
-## _apply_light_levels so material_for_cell can answer per-cell
-## queries (players, enemies) without recomputing.
-var _room_emitters: Dictionary = {}
+## World-space light field shared by ALL rooms of this RoomWorld:
+## {world cell -> level}. Light propagates through open room edges —
+## a lamp spills through a doorway into the next room — while walls
+## still occlude. Recomputed lazily when _light_field_dirty.
+var _world_light_field: Dictionary = {}
+var _light_field_dirty := true
 ## Rooms whose cells_changed signal already feeds light-level
 ## re-application (tile/carpet resyncs must run first, hence deferred).
 var _level_listening: Dictionary = {}
@@ -83,8 +87,8 @@ func forget_room(room: Room) -> void:
 	_room_materials.erase(room)
 	_emissive_mats.erase(room)
 	_level_mats.erase(room)
-	_room_emitters.erase(room)
 	_level_listening.erase(room)
+	_light_field_dirty = true
 	_room_light_sig.erase(room)
 	_room_home.erase(room)
 	_emphasis_from.erase(room)
@@ -195,9 +199,9 @@ func _floor_mgr() -> FloorManager:
 	return _floor_manager
 
 ## Pushes the room's lighting uniforms onto its material: sky_grade
-## for outdoor rooms (day/night cycle), mood tint + lamp pools for
-## cozy/dark interiors. Re-runs only when the light_type signature
-## changed; lamp positions refresh via room_content_changed.
+## for outdoor rooms (day/night cycle), mood tint for cozy/dark
+## interiors. Lamp lighting is the level system, not shader pools.
+## Re-runs only when the light_type signature changed.
 func _configure_room_mat(mat: ShaderMaterial, room: Room) -> void:
 	var light_type := _room_light_type(room)
 	if _room_light_sig.get(room, -1) == light_type:
@@ -213,9 +217,10 @@ func _configure_room_mat(mat: ShaderMaterial, room: Room) -> void:
 	_apply_lamp_emissive(room)
 	_apply_light_levels(room)
 
-## Writes sky_grade/mood/lamp-pool uniforms for one material — shared
+## Writes sky_grade/mood uniforms for one material — shared
 ## by the room material and every per-level material so they always
-## agree on the room's ambient.
+## agree on the room's ambient. Lamp lighting is the level system;
+## the shader's analytic pools were removed entirely.
 func _push_light_config(mat: ShaderMaterial, room: Room) -> void:
 	var light_type := _room_light_type(room)
 	mat.set_shader_parameter(&"sky_grade",
@@ -224,54 +229,16 @@ func _push_light_config(mat: ShaderMaterial, room: Room) -> void:
 	var has_mood := ROOM_MOOD.has(light_type)
 	mat.set_shader_parameter(&"mood_active", 1.0 if has_mood else 0.0)
 	mat.set_shader_parameter(&"mood_tint", mood)
-	# Lamp pools only exist in mood rooms (cozy/dark) — that's where
-	# light sources carry the room. Outdoor rooms follow the sky grade
-	# alone; building rooms never reach this code (no material).
-	var positions := PackedVector4Array()
-	var colors := PackedVector4Array()
-	if has_mood and room.block_layer != null:
-		for block in room.block_layer.blocks:
-			if positions.size() >= MAX_LAMPS:
-				break
-			var def: Dictionary = LAMP_DEFS.get(block.block_id, {})
-			if def.is_empty():
-				continue
-			var pos := _lamp_world_pos(room, block)
-			positions.append(Vector4(pos.x, pos.y, float(def["radius"]), 0.0))
-			var tint: Color = def["color"] * float(def["energy"])
-			colors.append(Vector4(tint.r, tint.g, tint.b, 0.0))
-	positions.resize(MAX_LAMPS)
-	colors.resize(MAX_LAMPS)
-	mat.set_shader_parameter(&"lamp_pos", positions)
-	mat.set_shader_parameter(&"lamp_col", colors)
-	mat.set_shader_parameter(&"lamp_count", _count_lamps(room))
-
-func _count_lamps(room: Room) -> int:
-	if room.block_layer == null or not ROOM_MOOD.has(_room_light_type(room)):
-		return 0
-	var count := 0
-	for block in room.block_layer.blocks:
-		if LAMP_DEFS.has(block.block_id):
-			count += 1
-	return mini(count, MAX_LAMPS)
-
-## World-px position of a lamp block's glow center — same projection
-## the shader's camera unprojection expects.
-func _lamp_world_pos(room: Room, block: Block) -> Vector2:
-	var cells := block.occupied_cells()
-	var center := Vector2(block.grid_position) + Vector2(block.footprint) * 0.5
-	if not cells.is_empty():
-		var sum := Vector2.ZERO
-		for cell in cells:
-			sum += Vector2(cell)
-		center = sum / cells.size()
-	var world_cell := room.cell_origin + Vector2i(center.floor())
-	return room.grid.grid_to_screen_position(
-		Vector2(world_cell), block.elevation + block.height * 0.5)
+	# The old analytic lamp pools are gone — block-light LEVELS
+	# (the world-space BFS field) are the only lamp lighting now.
 
 ## Furniture edits move/add/remove lamps — refresh the pool uniforms
 ## on every material'd room (cheap; edits are rare).
 func _on_room_content_changed() -> void:
+	# Block/furniture edits can add, move, or remove lamps AND change
+	# which cells are solid — both feed the shared light field, so it
+	# must be recomputed before any room re-applies its levels.
+	_light_field_dirty = true
 	for room in _room_materials.keys():
 		if is_instance_valid(room) and is_instance_valid(_room_materials[room]):
 			_room_light_sig.erase(room)
@@ -311,11 +278,10 @@ func _emissive_material(room: Room) -> ShaderMaterial:
 		_set_deemphasis_params(mat)
 		# Same strength seeding as level materials — see _level_material.
 		mat.set_shader_parameter(&"strength", _current_emphasis(room))
-		# Lighting stays OFF: no sky grade, no mood, no lamp emitters —
-		# the sprite renders at full brightness always.
+		# Lighting stays OFF: no sky grade, no mood — the sprite
+		# renders at full brightness always.
 		mat.set_shader_parameter(&"sky_grade", 0.0)
 		mat.set_shader_parameter(&"mood_active", 0.0)
-		mat.set_shader_parameter(&"lamp_count", 0)
 		_emissive_mats[room] = mat
 	return mat
 
@@ -359,15 +325,110 @@ func _level_material(room: Room, level: int) -> ShaderMaterial:
 		_level_mats[room] = levels
 	return mat
 
-## Light level of a room-local cell: MAX_LIGHT_LEVEL minus the
-## Manhattan distance to the nearest lamp cell (lamp cell = 8, the
-## 4 orthogonal neighbors = 7, diagonals = 6, etc.).
-func _cell_light_level(coord: Vector2i, emitters: Array[Vector2i]) -> int:
-	var best := 0
-	for emitter in emitters:
-		var d := absi(coord.x - emitter.x) + absi(coord.y - emitter.y)
-		best = maxi(best, MAX_LIGHT_LEVEL - d)
-	return best
+## Recomputes the shared world light field when dirty: every lamp
+## cell (world coords) seeds at its energy-derived max level
+## (luxury 8 … candle 3), then BFS expands orthogonally across ALL
+## registered rooms — each step costs 1, entering a solid-occupied
+## cell costs +1 (soft occlusion), and each height unit of floor
+## elevation difference costs +1 (vertical degradation). Light flows
+## through open room edges/doorways but never through walls or
+## unregistered space.
+func _compute_world_light_field() -> Dictionary:
+	_world_light_field = {}
+	_light_field_dirty = false
+	if _room_world == null or not is_instance_valid(_room_world):
+		return {}
+	# world_cell -> {"room": Room, "local": Vector2i}
+	var info := {}
+	var seeds: Array = []
+	for room in _room_world.registry.get_rooms():
+		if room == null or room.grid == null:
+			continue
+		for coord in room.cells.keys():
+			var local := coord as Vector2i
+			info[room.cell_origin + local] = {"room": room, "local": local}
+		if room.block_layer == null:
+			continue
+		for block in room.block_layer.blocks:
+			var def: Dictionary = LAMP_DEFS.get(block.block_id, {})
+			if def.is_empty():
+				continue
+			var lvl := clampi(int(round(float(def["energy"]) * MAX_LIGHT_LEVEL)),
+				1, MAX_LIGHT_LEVEL)
+			for cell in block.occupied_cells():
+				seeds.append([room.cell_origin + cell, lvl])
+	if seeds.is_empty():
+		return {}
+	var levels := {}
+	var queue: Array[Vector2i] = []
+	for emit in seeds:
+		var cell: Vector2i = emit[0]
+		var lvl: int = emit[1]
+		if lvl > int(levels.get(cell, 0)):
+			levels[cell] = lvl
+			queue.append(cell)
+	# Dijkstra-lite: the world is small and edits rare, so rescanning
+	# the frontier for the max-level cell each step is cheap.
+	while not queue.is_empty():
+		var best_i := 0
+		for i in range(1, queue.size()):
+			if int(levels[queue[i]]) > int(levels[queue[best_i]]):
+				best_i = i
+		var cur: Vector2i = queue[best_i]
+		queue.remove_at(best_i)
+		var cur_lvl := int(levels[cur])
+		for dir in LIGHT_DIRS:
+			var next := cur + dir
+			if not info.has(next):
+				continue
+			var nl := cur_lvl - _world_step_cost(info, cur, next)
+			if nl <= 0 or nl <= int(levels.get(next, 0)):
+				continue
+			levels[next] = nl
+			queue.append(next)
+	_world_light_field = levels
+	return levels
+
+func _ensure_world_light_field() -> void:
+	if _light_field_dirty:
+		_compute_world_light_field()
+
+## Propagation cost between two world cells: 1 normally, +1 when the
+## target holds a solid block, +1 per height unit of floor elevation
+## difference. Cell info resolves which room owns each world cell.
+func _world_step_cost(info: Dictionary, from_cell: Vector2i, to_cell: Vector2i) -> int:
+	var to_info: Dictionary = info[to_cell]
+	var room: Room = to_info["room"]
+	var local: Vector2i = to_info["local"]
+	var cost := 1
+	if room.block_layer != null:
+		for block in room.block_layer.get_blocks_at(local):
+			if block.solid:
+				cost += 1
+				break
+	var from_info: Dictionary = info[from_cell]
+	var h_to := _cell_light_height(room, local)
+	var h_from := _cell_light_height(from_info["room"], from_info["local"])
+	var dz := absf(h_to - h_from)
+	if dz > 0.01:
+		cost += int(ceil(dz))
+	return cost
+
+## The floor height light propagates at: the cell's tile elevation
+## plus the highest block BASE elevation (where blocks sit, not their
+## tops — a lamp's own height must not shadow its neighbors). Light
+## degrades climbing genuinely elevated floors; per-sprite materials
+## can't shade a wall's top anyway.
+func _cell_light_height(room: Room, cell: Vector2i) -> float:
+	var h := 0.0
+	var rc: RoomCell = room.cells.get(cell)
+	if rc != null:
+		h = rc.tile_elevation
+	if room.block_layer != null:
+		for block in room.block_layer.get_blocks_at(cell):
+			if block.solid:
+				h = maxf(h, block.elevation)
+	return h
 
 ## Recomputes every lit sprite's material: floor tiles and carpets
 ## per cell, blocks/furniture per brightest occupied cell. Sprites at
@@ -381,21 +442,23 @@ func _apply_light_levels(room: Room) -> void:
 		_level_listening[room] = true
 		room.cells_changed.connect(_on_room_cells_changed.bind(room))
 	var room_mat := room.deemphasis_material
-	var emitters: Array[Vector2i] = []
-	if room.block_layer != null:
-		for block in room.block_layer.blocks:
-			if LAMP_DEFS.has(block.block_id):
-				emitters.append_array(block.occupied_cells())
-	_room_emitters[room] = emitters
-	# No lamps and no level materials ever created → every sprite
-	# already carries the room material via deemphasis; nothing to do.
-	if emitters.is_empty() and not _level_mats.has(room):
+	# The light field is world-space and shared: this room may be lit
+	# by a lamp in a NEIGHBORING room shining through a doorway.
+	# _on_room_content_changed marks it dirty — cells_changed (tile
+	# repaints) doesn't move emitters or solids, so it stays clean.
+	_ensure_world_light_field()
+	var field := _world_light_field
+	var origin := room.cell_origin
+	# No lamps anywhere and no level materials ever created → every
+	# sprite already carries the room material via deemphasis.
+	if field.is_empty() and not _level_mats.has(room):
 		return
 	var tile_layer := room.get_node_or_null(^"TileLayer") as TileLayer
 	var carpet_layer := room.get_node_or_null(^"CarpetLayer") as CarpetLayer
 	for coord in room.cells.keys():
 		var cell_coord := coord as Vector2i
-		var lvl := _cell_light_level(cell_coord, emitters)
+		var world_cell := origin + cell_coord
+		var lvl := int(field.get(world_cell, 0))
 		var mat: Material = room_mat
 		if lvl > 0 and room_mat != null:
 			mat = _level_material(room, lvl)
@@ -410,7 +473,7 @@ func _apply_light_levels(room: Room) -> void:
 			for fx in range(footprint.x):
 				for fy in range(footprint.y):
 					carpet_lvl = maxi(carpet_lvl,
-						_cell_light_level(cell_coord + Vector2i(fx, fy), emitters))
+						int(field.get(world_cell + Vector2i(fx, fy), 0)))
 			var carpet_mat: Material = room_mat
 			if carpet_lvl > 0 and room_mat != null:
 				carpet_mat = _level_material(room, carpet_lvl)
@@ -421,7 +484,7 @@ func _apply_light_levels(room: Room) -> void:
 				continue
 			var lvl := 0
 			for occupied in block.occupied_cells():
-				lvl = maxi(lvl, _cell_light_level(occupied, emitters))
+				lvl = maxi(lvl, int(field.get(origin + occupied, 0)))
 			var block_mat: Material = room_mat
 			if lvl > 0 and room_mat != null:
 				block_mat = _level_material(room, lvl)
@@ -429,7 +492,7 @@ func _apply_light_levels(room: Room) -> void:
 			room._gather_canvas_items(block, items)
 			for item in items:
 				item.material = block_mat
-	if emitters.is_empty() and _level_mats.has(room):
+	if field.is_empty():
 		_level_mats.erase(room)
 
 ## Material for a dynamic sprite (player, enemy) standing on a
@@ -440,10 +503,11 @@ func material_for_cell(room: Room, cell: Vector2i) -> Material:
 	if room == null:
 		return null
 	var room_mat := room.deemphasis_material
-	var emitters: Array = _room_emitters.get(room, [])
-	if emitters.is_empty() or room_mat == null:
+	_ensure_world_light_field()
+	var field := _world_light_field
+	if field.is_empty() or room_mat == null:
 		return room_mat
-	var lvl := _cell_light_level(cell, emitters)
+	var lvl := int(field.get(room.cell_origin + cell, 0))
 	if lvl <= 0:
 		return room_mat
 	return _level_material(room, lvl)

@@ -96,7 +96,8 @@ func _run_checks() -> void:
 	var lamp_node: Node = null
 	if lamp != null and _room.block_layer != null:
 		lamp_node = _room.block_layer.place_furniture(lamp, Vector2i(3, 3), 0.0, 0)
-	# DARK: material exists, mood active, lamp pool registered.
+	# DARK: material exists, mood active; lamp pools are gone —
+	# block-light levels are the only lamp lighting now.
 	_set_light_and_refresh(FloorRoomSpec.LightType.DARK)
 	var mat := _material()
 	_expect(mat != null, "dark room has no deemphasis material")
@@ -105,8 +106,8 @@ func _run_checks() -> void:
 			"dark room mood_active should be 1")
 		_expect(is_equal_approx(float(mat.get_shader_parameter(&"sky_grade")), 0.0),
 			"dark room should not follow the sky grade")
-		_expect(int(mat.get_shader_parameter(&"lamp_count")) == 1,
-			"dark room lamp_count should be 1, got %s" % mat.get_shader_parameter(&"lamp_count"))
+		# (lamp pools were removed — light levels are the only lamp
+		# lighting; mood_tint check below covers the ambient side)
 		var tint := mat.get_shader_parameter(&"mood_tint") as Color
 		_expect(tint != null and tint.get_luminance() < 0.2,
 			"dark room mood_tint should be near-black")
@@ -118,8 +119,7 @@ func _run_checks() -> void:
 			"lamp sprite should carry the emissive material, not the room material")
 		if lamp_mat != null:
 			_expect(is_equal_approx(float(lamp_mat.get_shader_parameter(&"mood_active")), 0.0)
-				and is_equal_approx(float(lamp_mat.get_shader_parameter(&"sky_grade")), 0.0)
-				and int(lamp_mat.get_shader_parameter(&"lamp_count")) == 0,
+				and is_equal_approx(float(lamp_mat.get_shader_parameter(&"sky_grade")), 0.0),
 				"emissive material should have all lighting uniforms off")
 	# Block light levels: the lamp's cell reaches 8, orthogonal
 	# neighbors 7 — per-level materials exist on the room's visuals.
@@ -132,6 +132,16 @@ func _run_checks() -> void:
 		var lmat7: ShaderMaterial = level_mats[7]
 		_expect(is_equal_approx(float(lmat7.get_shader_parameter(&"light_level")), 7.0),
 			"level-7 material should carry light_level=7")
+	# Soft occlusion: a solid furniture piece east of the lamp costs
+	# +1 propagation — cell (5,3) drops from 6 to 5.
+	var aidbox := catalog.get_definition(&"aidbox")
+	_expect(aidbox != null, "aidbox definition missing")
+	if aidbox != null and _room.block_layer != null:
+		var before: int = int((_world.visuals._world_light_field as Dictionary).get(Vector2i(5, 3), -1))
+		_room.block_layer.place_furniture(aidbox, Vector2i(4, 3), 0.0, 0)
+		var after: int = int((_world.visuals._world_light_field as Dictionary).get(Vector2i(5, 3), -1))
+		_expect(before == 6 and after == 5,
+			"solid cell should cost +1 light level: (5,3) was %d, now %d" % [before, after])
 	# set_sky_grade pushes grade + camera uniforms onto materials.
 	var top := Color(0.2, 0.2, 0.35)
 	_world.visuals.set_sky_grade(top, Color(0.3, 0.3, 0.5), 720.0,

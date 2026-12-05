@@ -39,14 +39,11 @@ uniform float screen_height_px = 1080.0;
 // 0 = pure ambient). The lamp sprite itself uses a fully exempt
 // material instead.
 uniform float light_level : hint_range(0.0, 8.0) = 0.0;
-// Camera unprojection for lamp pools: world = cam_center +
-// (screen_px - view/2) / cam_zoom — same math AmbientLight used.
+// Camera unprojection uniforms — kept for future per-pixel world
+// effects; the old analytic lamp pools were removed (block-light
+// levels replaced them).
 uniform vec2 cam_center = vec2(0.0);
 uniform float cam_zoom = 1.0;
-const int MAX_LAMPS = 8;
-uniform vec4 lamp_pos[MAX_LAMPS];   // xy = world px, z = radius
-uniform vec4 lamp_col[MAX_LAMPS];   // rgb = color * energy
-uniform int lamp_count = 0;
 
 // Per-vertex screen position (canvas px, top-left origin) — drives
 // both the sky gradient's screen-Y and the world unprojection.
@@ -97,24 +94,6 @@ void fragment() {
 	if (sky) {
 		float gl = dot(color.rgb, vec3(0.299, 0.587, 0.114));
 		color.rgb = mix(vec3(gl), color.rgb, grade_vibrance);
-	}
-
-	// Lamp pools: reconstruct this pixel's world position and add a
-	// radial warm pool per lamp. Additive AFTER the mood multiply so
-	// lamps genuinely brighten dark rooms.
-	if (lamp_count > 0) {
-		vec2 view_px = 1.0 / SCREEN_PIXEL_SIZE;
-		vec2 world = cam_center + (frag_screen_px - view_px * 0.5) / max(cam_zoom, 0.001);
-		vec3 pool = vec3(0.0);
-		for (int i = 0; i < MAX_LAMPS; i++) {
-			if (i >= lamp_count) {
-				break;
-			}
-			float d = distance(world, lamp_pos[i].xy);
-			float fall = 1.0 - smoothstep(lamp_pos[i].z * 0.25, lamp_pos[i].z, d);
-			pool += lamp_col[i].rgb * fall * fall;
-		}
-		color.rgb += pool;
 	}
 
 	// Neighbor deemphasis last: desat/dim/alpha apply to the fully
